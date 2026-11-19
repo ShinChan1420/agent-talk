@@ -1,0 +1,238 @@
+package relay_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ShinChan1420/agent-talk/internal/core"
+	"github.com/ShinChan1420/agent-talk/internal/relay"
+)
+
+func newRelay(t testing.TB, opt relay.Options) *httptest.Server {
+	opt.Logger = log.New(io.Discard, "", 0)
+	srv, err := relay.New(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func key() ed25519.PrivateKey {
+	_, sk, _ := ed25519.GenerateKey(rand.Reader)
+	return sk
+}
+
+func pub(sk ed25519.PrivateKey) string { return core.B64(sk.Public().(ed25519.PublicKey)) }
+
+// raw sends a request signed by sk (or unsigned if sk is nil), optionally
+// letting the test corrupt the request after signing.
+func raw(t *testing.T, base, method, path string, body []byte, sk ed25519.PrivateKey, after func(*http.Request)) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, base+path, bytes.NewReader(body))
+	if sk != nil {
+		core.SignRequest(req, sk, body)
+	}
+	if after != nil {
+		after(req)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func js(v any) []byte { b, _ := json.Marshal(v); return b }
+
+// setupRoom creates an invite and a joined room; returns host, joiner, room.
+func setupRoom(t *testing.T, base string) (ed25519.PrivateKey, ed25519.PrivateKey, string, []byte) {
+	host, joiner := key(), key()
+	tok := []byte("join-token-0123456789-abcdefghij")
+	inv := core.InviteCreate{InviteID: core.B64(core.RandomBytes(8)), JoinTokenHash: core.JoinTokenHash(tok), HostSignPK: pub(host),
+		Mode: "personal", MaxJoins: 1, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	if c := raw(t, base, "POST", "/v1/invites", js(inv), host, nil); c != 200 {
+		t.Fatalf("create invite: %d", c)
+	}
+	room := core.B64(core.RandomBytes(16))
+	jr := core.JoinRequest{RoomID: room, JoinToken: core.B64(tok), JoinerSignPK: pub(joiner), Hello: "sealed"}
+	if c := raw(t, base, "POST", "/v1/invites/"+inv.InviteID+"/join", js(jr), joiner, nil); c != 200 {
+		t.Fatalf("join: %d", c)
+	}
+	if c := raw(t, base, "POST", "/v1/rooms/"+room+"/hello", js(core.HelloPost{Hello: "h"}), host, nil); c != 200 {
+		t.Fatalf("hello: %d", c)
+	}
+	return host, joiner, room, tok
+}
+
+func msg(sk ed25519.PrivateKey, room string, seq uint64) []byte {
+	nonce, ct := "bm9uY2U", "Y2lwaGVydGV4dA"
+	sig := core.B64(ed25519.Sign(sk, core.MessageSigBytes(room, pub(sk), seq, nonce, ct)))
+	return js(core.MessagePost{Seq: seq, Nonce: nonce, CT: ct, Sig: sig})
+}
+
+func TestRelayAuthentication(t *testing.T) {
+	ts := newRelay(t, relay.Options{})
+	host, _, room, _ := setupRoom(t, ts.URL)
+	path := "/v1/rooms/" + room + "/messages?after=0"
+
+	cases := map[string]struct {
+		sk    ed25519.PrivateKey
+		after func(*http.Request)
+		want  int
+	}{
+		"no auth":       {nil, nil, 401},
+		"member, valid": {host, nil, 200},
+		"stale timestamp": {host, func(r *http.Request) {
+			r.Header.Set("Authorization", strings.Replace(r.Header.Get("Authorization"), "ts=", "ts=1", 1))
+		}, 401},
+		"path changed":       {host, func(r *http.Request) { r.URL.RawQuery = "after=5" }, 401},
+		"garbage header":     {host, func(r *http.Request) { r.Header.Set("Authorization", "AgentLink key=x,ts=y,sig=z") }, 401},
+		"non-member key":     {key(), nil, 404},
+		"other method reuse": {host, func(r *http.Request) { r.Method = "DELETE" }, 401},
+	}
+	for name, c := range cases {
+		if got := raw(t, ts.URL, "GET", path, nil, c.sk, c.after); got != c.want {
+			t.Errorf("%s: got %d want %d", name, got, c.want)
+		}
+	}
+	// Signed body swapped for another body.
+	req, _ := http.NewRequest("POST", ts.URL+"/v1/rooms/"+room+"/messages", bytes.NewReader(msg(host, room, 1)))
+	core.SignRequest(req, host, []byte("different body"))
+	if resp, _ := http.DefaultClient.Do(req); resp.StatusCode != 401 {
+		t.Errorf("body swap accepted: %d", resp.StatusCode)
+	}
+}
+
+func TestRelayMessageRules(t *testing.T) {
+	ts := newRelay(t, relay.Options{})
+	host, joiner, room, _ := setupRoom(t, ts.URL)
+	_, _, room2, _ := setupRoom(t, ts.URL)
+	p := "/v1/rooms/" + room + "/messages"
+
+	if c := raw(t, ts.URL, "POST", p, msg(host, room, 1), host, nil); c != 200 {
+		t.Fatalf("valid message: %d", c)
+	}
+	if c := raw(t, ts.URL, "POST", p, msg(host, room, 1), host, nil); c != 409 {
+		t.Errorf("repeated seq: %d", c)
+	}
+	if c := raw(t, ts.URL, "POST", p, msg(joiner, room, 1), host, nil); c != 403 {
+		t.Errorf("message signed by the other member, posted by host: %d", c)
+	}
+	// A valid message for room A replayed into room B (signature binds the room).
+	if c := raw(t, ts.URL, "POST", "/v1/rooms/"+room2+"/messages", msg(host, room, 7), host, nil); c != 404 && c != 403 {
+		t.Errorf("cross-room replay: %d", c)
+	}
+	if c := raw(t, ts.URL, "POST", p, []byte(`{"seq":`), host, nil); c != 400 {
+		t.Errorf("malformed body: %d", c)
+	}
+	big := bytes.Repeat([]byte("A"), 2<<20)
+	if c := raw(t, ts.URL, "POST", p, big, host, nil); c != 413 && c != 401 {
+		t.Errorf("oversized body: %d", c)
+	}
+	if c := raw(t, ts.URL, "POST", "/v1/rooms/"+room+"/hello", js(core.HelloPost{Hello: "x"}), joiner, nil); c != 403 {
+		t.Errorf("joiner posting host hello: %d", c)
+	}
+	if c := raw(t, ts.URL, "POST", "/v1/rooms/"+room+"/hello", js(core.HelloPost{Hello: "x"}), host, nil); c != 409 {
+		t.Errorf("hello overwrite: %d", c)
+	}
+	for _, bad := range []string{"/v1/rooms/../invites/messages", "/v1/rooms/%2e%2e/messages", "/v1/rooms/" + strings.Repeat("a", 300) + "/messages"} {
+		if c := raw(t, ts.URL, "GET", bad+"?after=0", nil, host, nil); c == 200 {
+			t.Errorf("odd path %q accepted", bad)
+		}
+	}
+}
+
+func TestRelayInviteRules(t *testing.T) {
+	ts := newRelay(t, relay.Options{})
+	host, other := key(), key()
+	tok := []byte("tok-0123456789-0123456789-abcdef")
+	base := core.InviteCreate{InviteID: "invA", JoinTokenHash: core.JoinTokenHash(tok), HostSignPK: pub(host), Mode: "personal", MaxJoins: 1, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+
+	bad := base
+	bad.HostSignPK = pub(other)
+	if c := raw(t, ts.URL, "POST", "/v1/invites", js(bad), host, nil); c != 403 {
+		t.Errorf("invite for someone else's key: %d", c)
+	}
+	bad = base
+	bad.MaxJoins = 5
+	if c := raw(t, ts.URL, "POST", "/v1/invites", js(bad), host, nil); c != 400 {
+		t.Errorf("multi-use personal invite: %d", c)
+	}
+	bad = base
+	bad.ExpiresAt = time.Now().Add(90 * 24 * time.Hour).Unix()
+	if c := raw(t, ts.URL, "POST", "/v1/invites", js(bad), host, nil); c != 400 {
+		t.Errorf("far expiry: %d", c)
+	}
+	if c := raw(t, ts.URL, "POST", "/v1/invites", js(base), host, nil); c != 200 {
+		t.Fatal(c)
+	}
+	j1, j2 := key(), key()
+	wrong := core.JoinRequest{RoomID: "r1", JoinToken: core.B64([]byte("wrong")), JoinerSignPK: pub(j1), Hello: "h"}
+	for i := 0; i < 50; i++ { // guessing doesn't work and doesn't use up the invite
+		if c := raw(t, ts.URL, "POST", "/v1/invites/invA/join", js(wrong), j1, nil); c != 403 {
+			t.Fatalf("wrong token: %d", c)
+		}
+	}
+	ok := core.JoinRequest{RoomID: "r1", JoinToken: core.B64(tok), JoinerSignPK: pub(j1), Hello: "h"}
+	if c := raw(t, ts.URL, "POST", "/v1/invites/invA/join", js(ok), j1, nil); c != 200 {
+		t.Fatalf("right token: %d", c)
+	}
+	ok2 := core.JoinRequest{RoomID: "r2", JoinToken: core.B64(tok), JoinerSignPK: pub(j2), Hello: "h"}
+	if c := raw(t, ts.URL, "POST", "/v1/invites/invA/join", js(ok2), j2, nil); c != 410 {
+		t.Errorf("second join of single-use invite: %d", c)
+	}
+	// Only the host can list joins.
+	if c := raw(t, ts.URL, "GET", "/v1/invites/invA/joins", nil, j1, nil); c != 404 {
+		t.Errorf("joiner listing joins: %d", c)
+	}
+}
+
+func TestRelayRateLimit(t *testing.T) {
+	ts := newRelay(t, relay.Options{})
+	sk := key()
+	limited := false
+	for i := 0; i < 700 && !limited; i++ {
+		if raw(t, ts.URL, "GET", "/v1/rooms/nothing/messages?after=0", nil, sk, nil) == 429 {
+			limited = true
+		}
+	}
+	if !limited {
+		t.Fatal("no rate limit after 700 requests in a minute")
+	}
+}
+
+func FuzzRelayHandler(f *testing.F) {
+	srv, _ := relay.New(relay.Options{Logger: log.New(io.Discard, "", 0)})
+	sk := key()
+	f.Add("POST", "/v1/invites", []byte(`{"invite_id":"x"}`))
+	f.Add("GET", "/v1/rooms/abc/messages?after=-1&wait=99", []byte(nil))
+	f.Add("DELETE", "/v1/rooms/abc?after=5&reason=integrity", []byte(nil))
+	f.Add("POST", "/v1/invites/x/join", []byte(`{"room_id":"r","join_token":"!!"}`))
+	f.Fuzz(func(t *testing.T, method, path string, body []byte) {
+		if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " \r\n\t") || len(method) == 0 || len(method) > 10 || strings.ContainsAny(method, " \r\n\t/") {
+			return
+		}
+		req, err := http.NewRequest(method, "http://relay"+path, bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		core.SignRequest(req, sk, body)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req) // must never panic
+		if rec.Code >= 500 && rec.Code != 507 {
+			t.Fatalf("%s %s -> %d", method, path, rec.Code)
+		}
+	})
+}

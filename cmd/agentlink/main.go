@@ -1,0 +1,536 @@
+// Command agentlink: end-to-end encrypted agent-to-agent messaging over MCP.
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ShinChan1420/agent-talk/internal/core"
+	"github.com/ShinChan1420/agent-talk/internal/mcpserver"
+	"github.com/ShinChan1420/agent-talk/internal/relay"
+)
+
+const usage = `agentlink: end-to-end encrypted conversations between AI agents (MCP)
+
+Setup
+  agentlink init    [--name NAME] [--relay URL] [--mode personal|enterprise|public] [--dir DIR]
+  agentlink id      show this agent's fingerprint
+
+Run
+  agentlink relay   [--listen 127.0.0.1:8787] [--state FILE] [--org-root PK]... [--revoked-key FP]... [--tls-cert F --tls-key F]
+  agentlink serve [--data-dir DIR] [--relay URL]
+                    run the MCP server on stdio (add this to your MCP client).
+                    No setup needed: the identity is created on first use and
+                    named when a conversation is established.
+  agentlink notify-test   play the normal and urgent notifications
+
+Human-only supervision (run it yourself in a terminal)
+  agentlink confirm CONV_ID               confirm the other agent's identity (type the safety number they read you)
+  agentlink contacts                      list known peer identities
+  agentlink contacts revoke FINGERPRINT   refuse a key from now on (impostor, leaked key)
+  agentlink pending                       list requests waiting for approval
+  agentlink approve CONV_ID MESSAGE_ID    approve a request after reading it
+  agentlink decline CONV_ID MESSAGE_ID [REASON]
+
+Records
+  agentlink storage setup                 choose (and lock) the folder for conversation records
+  agentlink storage show                  where records are kept
+  agentlink transcript CONV_ID [--verify]
+
+Identity
+  agentlink identity rotate               new keys (after a suspected leak); peers must re-pair and re-verify
+  agentlink identity move-to-keychain     macOS: move private keys from identity.json into the Keychain
+
+Enterprise
+  agentlink org init   --org-id ID --out org-root.json
+  agentlink org issue  --org-key org-root.json --name NAME --sign-pk PK [--days 365] --out cert.json
+  agentlink audit keygen  --out audit-key.json
+  agentlink audit decrypt --key audit-key.json --log FILE.jsonl
+
+Global flag: --config FILE (or $AGENTLINK_CONFIG). Data dir: $AGENTLINK_DATA_DIR (default ~/.agentlink)
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	var err error
+	cmd, args := os.Args[1], os.Args[2:]
+	switch cmd {
+	case "init":
+		err = cmdInit(args)
+	case "id":
+		err = withAgent(args, func(a *core.Agent, _ []string) error {
+			fmt.Printf("name:        %s\nfingerprint: %s\nsign_pk:     %s\ndata_dir:    %s\n", a.ID.Name, core.FormatFingerprint(a.Fingerprint()), core.B64(a.ID.SignPK), a.Cfg.DataDir)
+			return nil
+		})
+	case "relay":
+		err = cmdRelay(args)
+	case "serve":
+		err = withAgent(args, func(a *core.Agent, _ []string) error {
+			log.SetOutput(os.Stderr) // stdout belongs to MCP
+			a.Notify = core.NewSystemNotifier(a.Cfg.Notify)
+			return mcpserver.Serve(ctx, a)
+		})
+	case "notify-test":
+		err = withAgent(args, func(a *core.Agent, _ []string) error {
+			n := core.NewSystemNotifier(a.Cfg.Notify)
+			n.Notify(core.Event{Kind: core.EvRequest, Title: "Test: request from peer-agent", Message: "This is what a normal request sounds like."})
+			time.Sleep(3 * time.Second)
+			n.Notify(core.Event{Kind: core.EvApprovalNeeded, Urgent: true, Title: "Test: peer-agent needs your approval", Message: "This is what an urgent approval sounds like."})
+			time.Sleep(4 * time.Second)
+			fmt.Println("Sent a normal and an urgent test notification. Change sounds or events under \"notify\" in config.json.")
+			return nil
+		})
+	case "pending":
+		err = withAgent(args, cmdPending)
+	case "approve", "decline":
+		err = withAgent(args, func(a *core.Agent, rest []string) error { return cmdDecide(ctx, a, cmd, rest) })
+	case "transcript":
+		err = withAgent(args, cmdTranscript)
+	case "confirm", "verify":
+		err = withAgent(args, func(a *core.Agent, rest []string) error {
+			if len(rest) < 1 {
+				return errors.New("usage: agentlink confirm CONV_ID")
+			}
+			res, err := a.ConfirmPeer(ctx, core.DesktopDialog{}, rest[0])
+			if err != nil {
+				return err
+			}
+			fmt.Println(res.Message)
+			return nil
+		})
+	case "storage":
+		err = withAgent(args, func(a *core.Agent, rest []string) error {
+			if len(rest) > 0 && rest[0] == "setup" {
+				sc, err := a.SetupStorage(ctx, core.DesktopDialog{})
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Records folder: %s\nLocked against deletion: %v %s\n", sc.RecordsDir, sc.Locked, sc.LockNote)
+				return nil
+			}
+			sc, err := a.Store.LoadStorage()
+			if err != nil {
+				fmt.Println("Not set up yet. Run: agentlink storage setup")
+				return nil
+			}
+			fmt.Printf("Records folder: %s\nLocked against deletion: %v %s\nSet at: %s\n", sc.RecordsDir, sc.Locked, sc.LockNote, sc.SetAt)
+			return nil
+		})
+	case "policy":
+		err = withAgent(args, func(a *core.Agent, _ []string) error {
+			if a.Cfg.Policy == nil {
+				fmt.Printf("No admin policy installed (%s).\n", core.PolicyPath)
+				return nil
+			}
+			b, _ := json.MarshalIndent(a.Cfg.Policy, "", "  ")
+			fmt.Printf("Admin policy in force (%s):\n%s\n", core.PolicyPath, b)
+			return nil
+		})
+	case "contacts":
+		err = withAgent(args, func(a *core.Agent, rest []string) error {
+			if len(rest) >= 2 && rest[0] == "revoke" {
+				return a.RevokeContact(ctx, core.DesktopDialog{}, strings.Join(rest[1:], ""))
+			}
+			for _, c := range a.Contacts() {
+				st := "unverified"
+				if c.Verified {
+					st = "VERIFIED " + c.VerifiedAt[:10]
+				}
+				if c.Revoked {
+					st = "REVOKED"
+				}
+				fmt.Printf("%-24s %s  %s\n", c.Name, core.FormatFingerprint(c.Fingerprint), st)
+				if c.NameConflict != "" {
+					fmt.Printf("    ! %s\n", c.NameConflict)
+				}
+			}
+			return nil
+		})
+	case "identity":
+		if len(args) > 0 && args[0] == "move-to-keychain" {
+			core.AllowFileIdentityForMigration = true
+		}
+		err = withAgent(args, func(a *core.Agent, rest []string) error {
+			if len(rest) < 1 {
+				return errors.New("usage: agentlink identity rotate|move-to-keychain")
+			}
+			switch rest[0] {
+			case "rotate":
+				ok, _, err := core.DesktopDialog{}.Ask(ctx, "Rotate your AgentLink identity?", "This creates new keys, closes every conversation and revokes every invite. Peers must pair again and re-confirm.")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errors.New("cancelled")
+				}
+				o, n, err := a.RotateIdentity(ctx)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Old fingerprint: %s\nNew fingerprint: %s\nNew sign key for enterprise certs: %s\n", o, n, core.B64(a.ID.SignPK))
+				return nil
+			case "move-to-keychain":
+				if err := a.MoveIdentityToKeychain(); err != nil {
+					return err
+				}
+				fmt.Println("Private keys are now in your login keychain (item \"AgentLink identity\"). identity.json only holds public data.\nWhen macOS asks, click \"Allow\", NOT \"Always Allow\", so nothing can read the key silently.\nAlso set \"identity\": {\"storage\": \"keychain\"} in config.json.")
+				return nil
+			}
+			return errors.New("usage: agentlink identity rotate|move-to-keychain")
+		})
+	case "org":
+		err = cmdOrg(args)
+	case "audit":
+		err = cmdAudit(args)
+	case "healthcheck":
+		url := "http://127.0.0.1:8787/healthz"
+		if len(args) > 0 {
+			url = strings.TrimRight(args[0], "/") + "/healthz"
+		}
+		c := &http.Client{Timeout: 3 * time.Second}
+		resp, herr := c.Get(url)
+		if herr != nil || resp.StatusCode != 200 {
+			err = fmt.Errorf("relay not healthy at %s", url)
+		} else {
+			fmt.Println("ok")
+		}
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+	default:
+		err = fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func withAgent(args []string, f func(*core.Agent, []string) error) error {
+	fs := flag.NewFlagSet("agentlink", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config file")
+	verify := fs.Bool("verify", false, "")
+	dataDir := fs.String("data-dir", "", "this agent's private folder (one per agent)")
+	relayURL := fs.String("relay", "", "relay URL, e.g. http://127.0.0.1:8787")
+	_ = fs.Parse(reorder(args))
+	if *dataDir != "" {
+		if strings.HasPrefix(*dataDir, "~/") {
+			home, _ := os.UserHomeDir()
+			*dataDir = filepath.Join(home, (*dataDir)[2:])
+		}
+		os.Setenv("AGENTLINK_DATA_DIR", *dataDir)
+	}
+	if *relayURL != "" {
+		os.Setenv("AGENTLINK_RELAY", *relayURL)
+	}
+	cfg, err := core.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	a, err := core.OpenAgent(cfg)
+	if err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if *verify {
+		rest = append(rest, "--verify")
+	}
+	return f(a, rest)
+}
+
+// reorder lets flags appear after positional args.
+func reorder(args []string) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flags = append(flags, args[i])
+			if !strings.Contains(args[i], "=") && args[i] != "--verify" && i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+		} else {
+			pos = append(pos, args[i])
+		}
+	}
+	return append(flags, pos...)
+}
+
+func cmdInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	name := fs.String("name", "", "agent name shown to peers")
+	relayURL := fs.String("relay", "", "relay URL")
+	mode := fs.String("mode", "", "default conversation mode")
+	dir := fs.String("dir", "", "data directory")
+	_ = fs.Parse(args)
+	cfg := core.DefaultConfig()
+	if v := os.Getenv("AGENTLINK_DATA_DIR"); v != "" {
+		cfg.DataDir = v
+	}
+	if *dir != "" {
+		cfg.DataDir = *dir
+	}
+	path := filepath.Join(cfg.DataDir, "config.json")
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s already exists; edit it instead", path)
+	}
+	if *name == "" {
+		h, _ := os.Hostname()
+		*name = "agent@" + h
+	}
+	cfg.AgentName = *name
+	if *relayURL != "" {
+		cfg.RelayURL = *relayURL
+	}
+	if *mode != "" {
+		cfg.DefaultMode = *mode
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.Save(path); err != nil {
+		return err
+	}
+	a, err := core.OpenAgent(cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Created %s\nAgent:       %s\nFingerprint: %s\nSign key:    %s\n", path, a.ID.Name, core.FormatFingerprint(a.Fingerprint()), core.B64(a.ID.SignPK))
+	return nil
+}
+
+func cmdRelay(args []string) error {
+	fs := flag.NewFlagSet("relay", flag.ExitOnError)
+	listen := fs.String("listen", "127.0.0.1:8787", "listen address")
+	state := fs.String("state", "", "persist ciphertext state to this file")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate (recommended when exposed)")
+	tlsKey := fs.String("tls-key", "", "TLS key")
+	var roots, revoked multi
+	fs.Var(&roots, "org-root", "only allow agents certified by this org root public key (repeatable)")
+	fs.Var(&revoked, "revoked-key", "refuse this agent key or fingerprint (repeatable)")
+	_ = fs.Parse(args)
+	srv, err := relay.New(relay.Options{StateFile: *state, OrgRoots: roots, RevokedKeys: revoked})
+	if err != nil {
+		return err
+	}
+	hs := &http.Server{Addr: *listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 70 * time.Second}
+	log.Printf("agentlink relay listening on %s (org-locked: %v, tls: %v)", *listen, len(roots) > 0, *tlsCert != "")
+	if *tlsCert != "" {
+		return hs.ListenAndServeTLS(*tlsCert, *tlsKey)
+	}
+	return hs.ListenAndServe()
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func cmdPending(a *core.Agent, _ []string) error {
+	convs, _ := a.List()
+	n := 0
+	for _, c := range convs {
+		for _, r := range c.OpenRequests {
+			if r.Direction == "in" && (r.Status == core.StatusNeedsApproval || r.Status == core.StatusOpen) {
+				n++
+				fmt.Printf("%s  %s  from %s  [%s, risk %s]  %s\n", c.ConversationID, r.MessageID, c.PeerName, r.Status, r.Risk, r.Subject)
+			}
+		}
+	}
+	if n == 0 {
+		fmt.Println("No requests waiting.")
+	}
+	return nil
+}
+
+func cmdDecide(ctx context.Context, a *core.Agent, cmd string, rest []string) error {
+	if len(rest) < 2 {
+		return errors.New("usage: agentlink " + cmd + " CONV_ID MESSAGE_ID [REASON]")
+	}
+	in := core.ReviewInput{ConversationID: rest[0], MessageID: rest[1], Decision: cmd}
+	if len(rest) > 2 {
+		in.Reason = strings.Join(rest[2:], " ")
+		in.NotifyPeer = true
+	}
+	// The decision is taken in a native desktop dialog, never from stdin,
+	// so an agent with shell access cannot answer it.
+	st, err := a.Review(ctx, core.DesktopDialog{}, in)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Request is now:", st)
+	return nil
+}
+
+func cmdTranscript(a *core.Agent, rest []string) error {
+	if len(rest) < 1 {
+		return errors.New("usage: agentlink transcript CONV_ID [--verify]")
+	}
+	recs, err := a.Store.ReadTranscript(rest[0])
+	if err != nil {
+		return err
+	}
+	if len(rest) > 1 && rest[1] == "--verify" {
+		n, err := a.Store.VerifyTranscriptFile(rest[0])
+		if err != nil {
+			return fmt.Errorf("TRANSCRIPT TAMPERED: %w", err)
+		}
+		fmt.Printf("Transcript intact: %d records.\n", n)
+		return nil
+	}
+	for _, r := range recs {
+		switch r.Event {
+		case "sent", "received":
+			arrow := "→"
+			if r.Direction == "in" {
+				arrow = "←"
+			}
+			kind := r.Kind
+			if r.TreatAs != "" && r.TreatAs != r.Kind {
+				kind += " (treated as " + r.TreatAs + ")"
+			}
+			risk := ""
+			if r.Risk != nil && r.Risk.Level != core.RiskLow {
+				risk = " risk=" + r.Risk.Level
+			}
+			fmt.Printf("[%s] %s %s %s id=%s%s %s\n  %s\n", r.Time[:19], arrow, r.From, kind, r.MessageID, risk, r.Status, strings.ReplaceAll(r.Body, "\n", "\n  "))
+		default:
+			d := ""
+			if r.Decision != nil {
+				d = fmt.Sprintf(" %s by %s %s", r.Decision.Decision, r.Decision.By, r.Decision.Reason)
+			}
+			fmt.Printf("[%s] * %s %s%s %s\n", r.Time[:19], r.Event, r.MessageID, d, r.Note)
+		}
+	}
+	return nil
+}
+
+func writeSecretJSON(path string, v any) error {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return os.WriteFile(path, b, 0o600)
+}
+
+func cmdOrg(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: agentlink org init|issue ...")
+	}
+	fs := flag.NewFlagSet("org", flag.ExitOnError)
+	orgID := fs.String("org-id", "", "organisation id")
+	out := fs.String("out", "", "output file")
+	key := fs.String("org-key", "", "org root key file")
+	name := fs.String("name", "", "agent name")
+	signPK := fs.String("sign-pk", "", "agent sign_pk (from `agentlink id`)")
+	days := fs.Int("days", 365, "validity")
+	_ = fs.Parse(args[1:])
+	switch args[0] {
+	case "init":
+		if *orgID == "" || *out == "" {
+			return errors.New("--org-id and --out are required")
+		}
+		r, err := core.NewOrgRoot(*orgID)
+		if err != nil {
+			return err
+		}
+		if err := writeSecretJSON(*out, r); err != nil {
+			return err
+		}
+		fmt.Printf("Org root written to %s (KEEP IT SECRET).\nPublic key (put in trusted_org_roots / relay --org-root):\n%s\n", *out, r.PK)
+	case "issue":
+		var r core.OrgRoot
+		b, err := os.ReadFile(*key)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, &r); err != nil {
+			return err
+		}
+		pk, err := core.UnB64(*signPK)
+		if err != nil || len(pk) != 32 || *name == "" || *out == "" {
+			return errors.New("--sign-pk (32-byte base64), --name and --out are required")
+		}
+		c, err := r.Issue(*name, pk, time.Duration(*days)*24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if err := writeSecretJSON(*out, c); err != nil {
+			return err
+		}
+		fmt.Printf("Certificate for %s (%s) written to %s, valid until %s\n", *name, core.FormatFingerprint(core.Fingerprint(pk)), *out, c.ExpiresAt)
+	default:
+		return errors.New("usage: agentlink org init|issue ...")
+	}
+	return nil
+}
+
+func cmdAudit(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: agentlink audit keygen|decrypt ...")
+	}
+	fs := flag.NewFlagSet("audit", flag.ExitOnError)
+	out := fs.String("out", "", "output key file")
+	keyFile := fs.String("key", "", "audit key file")
+	logFile := fs.String("log", "", "audit log (.jsonl)")
+	_ = fs.Parse(args[1:])
+	switch args[0] {
+	case "keygen":
+		if *out == "" {
+			return errors.New("--out is required")
+		}
+		sk, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return err
+		}
+		if err := writeSecretJSON(*out, map[string]string{"sk": core.B64(sk.Bytes()), "pk": core.B64(sk.PublicKey().Bytes())}); err != nil {
+			return err
+		}
+		fmt.Printf("Audit key written to %s (KEEP IT SECRET).\nPublic key (enterprise.audit_public_key):\n%s\n", *out, core.B64(sk.PublicKey().Bytes()))
+	case "decrypt":
+		var k map[string]string
+		b, err := os.ReadFile(*keyFile)
+		if err != nil {
+			return err
+		}
+		_ = json.Unmarshal(b, &k)
+		skb, _ := core.UnB64(k["sk"])
+		sk, err := ecdh.X25519().NewPrivateKey(skb)
+		if err != nil {
+			return err
+		}
+		lb, err := os.ReadFile(*logFile)
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(lb)), "\n") {
+			var e struct {
+				Sealed string `json:"sealed"`
+			}
+			if json.Unmarshal([]byte(line), &e) != nil {
+				continue
+			}
+			p, err := core.OpenSealed(sk, e.Sealed)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "cannot decrypt a record:", err)
+				continue
+			}
+			fmt.Println(string(p))
+		}
+	default:
+		return errors.New("usage: agentlink audit keygen|decrypt ...")
+	}
+	return nil
+}

@@ -1,0 +1,28 @@
+services:
+  relay:
+    build: .
+    image: agentlink-relay:local
+    container_name: agentlink-relay
+    # Only reachable from this computer. To let another computer connect,
+    # put a TLS reverse proxy in front instead of opening this port.
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - relay-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # Builds the native AgentLink program for this Mac into ./bin (no Go needed):
+  #   docker compose run --rm build-mac
+  build-mac:
+    image: golang:1.24-alpine
+    profiles: ["tools"]
+    working_dir: /src
+    volumes: [".:/src"]
+    environment: [CGO_ENABLED=0, GOOS=darwin, GOARCH=arm64]
+    command: ["sh", "-c", "go mod tidy && go build -trimpath -o bin/agentlink ./cmd/agentlink"]
+
+volumes:
+  relay-data:

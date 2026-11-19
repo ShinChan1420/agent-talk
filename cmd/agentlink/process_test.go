@@ -1,0 +1,263 @@
+package main_test
+
+// Full-process functional test: real `agentlink` binary, a real relay
+// process over HTTP, and two `agentlink serve` MCP servers over stdio, each
+// driven by an MCP client whose prompt handler plays that side's human.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/ShinChan1420/agent-talk/internal/core"
+)
+
+func freePort(t *testing.T) int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+type humanSide struct {
+	mu       sync.Mutex
+	folder   string
+	sn       string
+	shown    string
+	joinWith string
+	prompts  []string
+}
+
+func (h *humanSide) handle(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.prompts = append(h.prompts, req.Params.Message)
+	schema, _ := json.Marshal(req.Params.RequestedSchema)
+	msg := req.Params.Message
+	switch {
+	case strings.Contains(msg, "Your one-time invite code"):
+		h.shown = regexp.MustCompile(`AL1-[PEU]-[A-Z2-7-]+`).FindString(msg)
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
+	case strings.Contains(msg, "Paste the one-time code"):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": h.joinWith}}, nil
+	case strings.Contains(string(schema), `"answer"`) && strings.Contains(msg, "records be kept"):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": h.folder}}, nil
+	case strings.Contains(string(schema), "Safety number"):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": h.sn}}, nil
+	case strings.Contains(msg, "type exactly"):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": core.AcceptPhrase}}, nil
+	case strings.Contains(string(schema), `"confirm"`):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": "confirm"}}, nil
+	}
+	return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": "approve"}}, nil
+}
+
+type side struct {
+	t     *testing.T
+	cs    *mcp.ClientSession
+	human *humanSide
+	dir   string
+	bin   string
+}
+
+func (s *side) call(name string, args map[string]any) (string, bool) {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	res, err := s.cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		s.t.Fatalf("%s: %v", name, err)
+	}
+	return res.Content[0].(*mcp.TextContent).Text, res.IsError
+}
+
+func (s *side) must(name string, args map[string]any) string {
+	s.t.Helper()
+	out, isErr := s.call(name, args)
+	if isErr {
+		s.t.Fatalf("%s failed: %s", name, out)
+	}
+	return out
+}
+
+func (s *side) cli(args ...string) (string, error) {
+	cmd := exec.Command(s.bin, args...)
+	cmd.Env = append(os.Environ(), "AGENTLINK_DATA_DIR="+s.dir)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestRealProcesses(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs real processes")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "agentlink")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+
+	// Relay process (or an already-running one, e.g. the Docker container:
+	// AGENTLINK_TEST_RELAY=http://127.0.0.1:8787).
+	relayURL := os.Getenv("AGENTLINK_TEST_RELAY")
+	relayState := filepath.Join(tmp, "relay.json")
+	external := relayURL != ""
+	if !external {
+		port := freePort(t)
+		relayURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+		relay := exec.Command(bin, "relay", "--listen", fmt.Sprintf("127.0.0.1:%d", port), "--state", relayState)
+		if err := relay.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer relay.Process.Kill()
+	}
+	for i := 0; ; i++ {
+		if r, err := http.Get(relayURL + "/healthz"); err == nil && r.StatusCode == 200 {
+			break
+		}
+		if i > 100 {
+			t.Fatal("relay did not start")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	start := func(name string) *side {
+		dir := filepath.Join(tmp, name)
+		s := &side{t: t, dir: dir, bin: bin, human: &humanSide{folder: filepath.Join(tmp, name+"-records-parent")}}
+		os.MkdirAll(s.human.folder, 0o700)
+		if out, err := s.cli("init", "--name", name, "--relay", relayURL); err != nil {
+			t.Fatalf("init: %v %s", err, out)
+		}
+		cmd := exec.Command(bin, "serve")
+		cmd.Env = append(os.Environ(), "AGENTLINK_DATA_DIR="+dir)
+		client := mcp.NewClient(&mcp.Implementation{Name: name + "-client", Version: "1"}, &mcp.ClientOptions{ElicitationHandler: s.human.handle})
+		cs, err := client.Connect(context.Background(), &mcp.CommandTransport{Command: cmd}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cs.Close() })
+		s.cs = cs
+		return s
+	}
+	alice, bob := start("alice"), start("bob")
+
+	// 1. Each human chooses a records folder.
+	for _, s := range []*side{alice, bob} {
+		if out, isErr := s.call("create_invite", map[string]any{}); !isErr || !strings.Contains(out, "STORAGE NOT SET UP") {
+			t.Fatalf("invite before storage: %s", out)
+		}
+		s.must("setup_storage", map[string]any{})
+	}
+
+	// 2. Pair with a code.
+	if out := alice.must("create_invite", map[string]any{"mode": "personal"}); alice.human.shown == "" || strings.Contains(out, alice.human.shown) {
+		t.Fatalf("code handling wrong: %s", out)
+	}
+	bob.human.joinWith = alice.human.shown // the humans pass the code between themselves
+	var card core.PairEvent
+	json.Unmarshal([]byte(bob.must("join_conversation", map[string]any{"wait_seconds": 1})), &card)
+	alice.must("check_messages", map[string]any{})
+	bob.must("check_messages", map[string]any{})
+	room := card.ConversationID
+	var conv struct {
+		Conversations []core.ConversationInfo `json:"conversations"`
+	}
+	json.Unmarshal([]byte(alice.must("list_conversations", map[string]any{})), &conv)
+	sn := conv.Conversations[0].SafetyNumber
+	if sn == "" || conv.Conversations[0].YourID == "" || conv.Conversations[0].PeerID == "" {
+		t.Fatalf("identity cards missing: %+v", conv)
+	}
+
+	// 3. Both humans "phone" each other and type the safety number.
+	alice.human.sn, bob.human.sn = sn, sn
+	if out, isErr := bob.call("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "hi"}); !isErr {
+		t.Fatalf("sent before confirmation: %s", out)
+	}
+	alice.must("confirm_peer", map[string]any{"conversation_id": room})
+	bob.must("confirm_peer", map[string]any{"conversation_id": room})
+	alice.must("check_messages", map[string]any{"conversation_id": room})
+	bob.must("check_messages", map[string]any{"conversation_id": room})
+
+	// 4. A request with acceptance criteria, approved by the human, answered with a report.
+	var req struct {
+		MessageID string `json:"message_id"`
+	}
+	json.Unmarshal([]byte(alice.must("send_message", map[string]any{"conversation_id": room, "kind": "request", "subject": "status summary",
+		"body": "Could you summarise the sprint status?", "goal": "standup prep", "acceptance_criteria": []string{"under 50 words", "mentions blockers"}})), &req)
+	got := bob.must("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 5})
+	if !strings.Contains(got, "mentions blockers") || !strings.Contains(got, `"treat_as": "request"`) {
+		t.Fatalf("bob got: %s", got)
+	}
+	bob.must("send_message", map[string]any{"conversation_id": room, "kind": "result", "in_reply_to": req.MessageID,
+		"body": "Sprint on track; one blocker: staging DB access.", "report_status": "done",
+		"criteria_check": []map[string]any{{"criterion": "1", "met": true, "evidence": "9 words"}, {"criterion": "2", "met": true, "evidence": "staging DB"}}})
+	if got := alice.must("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 5}); !strings.Contains(got, "meets_all_criteria") {
+		t.Fatalf("alice result: %s", got)
+	}
+
+	// 5. Sensitive info: three red warnings + typed sentence; never recorded.
+	n := len(alice.human.prompts)
+	alice.must("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "VPN password: Corr3ct-Horse-Battery"})
+	if len(alice.human.prompts)-n != 4 {
+		t.Fatalf("expected 4 prompts, got %d", len(alice.human.prompts)-n)
+	}
+	bob.must("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 5})
+	for _, s := range []*side{alice, bob} {
+		tr := s.must("get_transcript", map[string]any{"conversation_id": room})
+		if strings.Contains(tr, "Corr3ct-Horse") || !strings.Contains(tr, "[REDACTED:password]") {
+			t.Fatalf("transcript leak: %s", tr)
+		}
+	}
+
+	// 6. End the conversation; both records sealed; CLI verifies them.
+	alice.must("close_conversation", map[string]any{"conversation_id": room})
+	bob.must("check_messages", map[string]any{"conversation_id": room})
+	for _, s := range []*side{alice, bob} {
+		out, err := s.cli("transcript", room, "--verify")
+		if err != nil || !strings.Contains(out, "intact") {
+			t.Fatalf("cli verify: %v %s", err, out)
+		}
+		out, _ = s.cli("transcript", room)
+		if !strings.Contains(out, "finalized") || strings.Contains(out, "Corr3ct") {
+			t.Fatalf("cli transcript: %s", out)
+		}
+	}
+
+	// 7. The relay kept nothing it delivered and never saw plaintext.
+	time.Sleep(200 * time.Millisecond)
+	if p := os.Getenv("AGENTLINK_TEST_RELAY_STATE"); p != "" {
+		relayState = p
+	}
+	if external && os.Getenv("AGENTLINK_TEST_RELAY_STATE") == "" {
+		return
+	}
+	raw, _ := os.ReadFile(relayState)
+	for _, leak := range []string{"sprint", "Sprint", "Corr3ct", "blocker", "alice", "bob"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("relay state contains %q", leak)
+		}
+	}
+	var st struct {
+		Rooms map[string]struct {
+			Messages []json.RawMessage `json:"messages"`
+		} `json:"rooms"`
+	}
+	json.Unmarshal(raw, &st)
+	if len(st.Rooms[room].Messages) != 0 {
+		t.Fatalf("relay still holds %d messages", len(st.Rooms[room].Messages))
+	}
+}

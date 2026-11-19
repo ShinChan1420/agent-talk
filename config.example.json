@@ -1,0 +1,53 @@
+{
+  "agent_name": "shin-laptop-agent",
+  "data_dir": "/Users/shin/.agentlink",
+  "relay_url": "https://relay.example.com",
+  "default_mode": "personal",
+  "allowed_modes": [
+    "personal",
+    "enterprise",
+    "public"
+  ],
+  "embed_relay_in_code": true,
+  "invite_ttl_minutes": 10,
+  "max_message_bytes": 65536,
+  "approval": {
+    "incoming_threshold": "medium",
+    "outgoing_threshold": "high"
+  },
+  "enterprise": {
+    "org_id": "acme",
+    "cert_file": "/Users/shin/.agentlink/cert.json",
+    "trusted_org_roots": [
+      "<org root public key from `agentlink org init`>"
+    ],
+    "audit_public_key": "<audit public key from `agentlink audit keygen`>",
+    "require_audit": true
+  },
+  "public": {
+    "invite_ttl_minutes": 1440,
+    "max_message_bytes": 16384
+  },
+  "notify": {
+    "enabled": true,
+    "desktop": true,
+    "sound": true,
+    "normal_sound": "Glass",
+    "urgent_sound": "Sosumi",
+    "events": [
+      "approval_needed",
+      "input_needed",
+      "security",
+      "request",
+      "result",
+      "paired"
+    ],
+    "command": "",
+    "watch_interval_seconds": 15
+  },
+  "identity": {
+    "storage": "keychain",
+    "require_verification": true,
+    "revoked_keys": []
+  }
+}

@@ -1,0 +1,558 @@
+// Package relay is the AgentLink mailbox server.
+//
+// Store-and-forward only: the relay keeps a message just until the other
+// member has received it, then deletes it. Pairing hellos are deleted once
+// used, everything is wiped when a conversation closes, and undelivered
+// ciphertext expires after a week. The only lasting copies of a conversation
+// are on the two agents' computers.
+//
+// The relay is NOT trusted with content: it only ever stores sealed hellos
+// and end-to-end encrypted messages. It does enforce access control so that
+// outsiders cannot even fetch the ciphertext:
+//   - invites can only be joined with a join token derived from the invite
+//     secret (the relay only knows its hash);
+//   - every room is locked to exactly two signing keys; every request must be
+//     signed by one of them;
+//   - in enterprise mode (or when started with --org-root) members must
+//     present an organisation certificate.
+package relay
+
+import (
+	"crypto/ed25519"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ShinChan1420/agent-talk/internal/core"
+)
+
+type invite struct {
+	core.InviteCreate
+	Joins   []string `json:"joins"`
+	Revoked bool     `json:"revoked"`
+}
+
+type room struct {
+	ID           string               `json:"id"`
+	InviteID     string               `json:"invite_id"`
+	Mode         string               `json:"mode"`
+	Host         string               `json:"host"`
+	Joiner       string               `json:"joiner"`
+	JoinHello    string               `json:"join_hello"`
+	HostHello    string               `json:"host_hello,omitempty"`
+	CreatedAt    int64                `json:"created_at"`
+	Messages     []core.StoredMessage `json:"messages"`
+	LastSeq      map[string]int64     `json:"last_seq"`
+	Closed       bool                 `json:"closed"`
+	ClosedBy     map[string]bool      `json:"closed_by,omitempty"`
+	ClosedReason string               `json:"closed_reason,omitempty"`
+}
+
+type state struct {
+	Invites map[string]*invite `json:"invites"`
+	Rooms   map[string]*room   `json:"rooms"`
+	NextIdx int64              `json:"next_idx"`
+}
+
+type Options struct {
+	// File to persist state (ciphertext only). Empty = memory only.
+	StateFile string
+	// If non-empty, ALL rooms require members with a certificate from one
+	// of these org roots (lock the relay to your organisation).
+	OrgRoots []string
+	// Agent keys (sign_pk or fingerprint) that may not use this relay.
+	RevokedKeys []string
+	// Limits
+	MaxRoomMessages int
+	MaxBodyBytes    int64
+	Logger          *log.Logger
+}
+
+// UndeliveredTTL is how long ciphertext waits for a recipient that never comes.
+var UndeliveredTTL = 7 * 24 * time.Hour
+
+type Server struct {
+	lastSweep time.Time
+	opt       Options
+	mu        sync.Mutex
+	st        state
+	notify    map[string]chan struct{}
+	limiter   map[string][]time.Time
+}
+
+func New(opt Options) (*Server, error) {
+	if opt.MaxRoomMessages == 0 {
+		opt.MaxRoomMessages = 10000
+	}
+	if opt.MaxBodyBytes == 0 {
+		opt.MaxBodyBytes = 1 << 20
+	}
+	if opt.Logger == nil {
+		opt.Logger = log.New(os.Stderr, "relay ", log.LstdFlags)
+	}
+	s := &Server{opt: opt, st: state{Invites: map[string]*invite{}, Rooms: map[string]*room{}},
+		notify: map[string]chan struct{}{}, limiter: map[string][]time.Time{}}
+	if opt.StateFile != "" {
+		if b, err := os.ReadFile(opt.StateFile); err == nil {
+			if err := json.Unmarshal(b, &s.st); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (s *Server) persist() {
+	if s.opt.StateFile == "" {
+		return
+	}
+	b, _ := json.Marshal(&s.st)
+	tmp := s.opt.StateFile + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		_ = os.Rename(tmp, s.opt.StateFile)
+	}
+}
+
+func (s *Server) wake(roomID string) {
+	if ch, ok := s.notify[roomID]; ok {
+		close(ch)
+		delete(s.notify, roomID)
+	}
+}
+
+type httpErr struct {
+	code int
+	msg  string
+}
+
+func fail(code int, msg string) *httpErr { return &httpErr{code, msg} }
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) rateOK(key string) bool {
+	now := time.Now()
+	win := s.limiter[key][:0]
+	for _, t := range s.limiter[key] {
+		if now.Sub(t) < time.Minute {
+			win = append(win, t)
+		}
+	}
+	if len(win) >= 600 {
+		s.limiter[key] = win
+		return false
+	}
+	s.limiter[key] = append(win, now)
+	return true
+}
+
+func (s *Server) revoked(caller string) bool {
+	pk, _ := core.UnB64(caller)
+	fp := core.Fingerprint(pk)
+	for _, r := range s.opt.RevokedKeys {
+		r = strings.TrimSpace(r)
+		if r == caller || strings.ToUpper(strings.ReplaceAll(r, " ", "")) == fp {
+			return true
+		}
+	}
+	return false
+}
+
+func validKey(b64 string) bool {
+	b, err := core.UnB64(b64)
+	return err == nil && len(b) == ed25519.PublicKeySize
+}
+
+func validID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	_, err := core.UnB64(id)
+	return err == nil
+}
+
+func (s *Server) checkCert(mode string, cert *core.OrgCert, key string) *httpErr {
+	if len(s.opt.OrgRoots) == 0 {
+		return nil
+	}
+	pk, _ := core.UnB64(key)
+	if err := cert.Verify(s.opt.OrgRoots, pk); err != nil {
+		return fail(403, "this relay only serves members of its organisation: "+err.Error())
+	}
+	return nil
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.opt.MaxBodyBytes))
+	if err != nil {
+		writeJSON(w, 413, map[string]string{"error": "body too large"})
+		return
+	}
+	if r.URL.Path == "/healthz" {
+		writeJSON(w, 200, map[string]string{"status": "ok"})
+		return
+	}
+	caller, err := core.VerifyRequest(r, body)
+	if err != nil {
+		writeJSON(w, 401, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.revoked(caller) {
+		writeJSON(w, 403, map[string]string{"error": "this key has been revoked on this relay"})
+		return
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	var out any
+	var he *httpErr
+	s.mu.Lock()
+	s.sweep()
+	if !s.rateOK(caller) {
+		s.mu.Unlock()
+		writeJSON(w, 429, map[string]string{"error": "rate limited"})
+		return
+	}
+	switch {
+	case r.Method == "POST" && len(parts) == 2 && parts[0] == "v1" && parts[1] == "invites":
+		he = s.createInvite(caller, body)
+	case r.Method == "POST" && len(parts) == 4 && parts[1] == "invites" && parts[3] == "join":
+		he = s.join(caller, parts[2], body)
+	case r.Method == "GET" && len(parts) == 4 && parts[1] == "invites" && parts[3] == "joins":
+		out, he = s.pendingJoins(caller, parts[2])
+	case r.Method == "DELETE" && len(parts) == 3 && parts[1] == "invites":
+		he = s.revoke(caller, parts[2])
+	case len(parts) == 4 && parts[1] == "rooms" && parts[3] == "hello":
+		out, he = s.hello(caller, r.Method, parts[2], body)
+	case r.Method == "POST" && len(parts) == 4 && parts[1] == "rooms" && parts[3] == "messages":
+		he = s.post(caller, parts[2], body)
+	case r.Method == "GET" && len(parts) == 4 && parts[1] == "rooms" && parts[3] == "messages":
+		s.mu.Unlock()
+		s.get(w, r, caller, parts[2])
+		return
+	case r.Method == "DELETE" && len(parts) == 3 && parts[1] == "rooms":
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		he = s.closeRoom(caller, parts[2], after, r.URL.Query().Get("reason"))
+	default:
+		he = fail(404, "not found")
+	}
+	s.mu.Unlock()
+	if he != nil {
+		writeJSON(w, he.code, map[string]string{"error": he.msg})
+		return
+	}
+	if out == nil {
+		out = map[string]string{"status": "ok"}
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) createInvite(caller string, body []byte) *httpErr {
+	var in core.InviteCreate
+	if json.Unmarshal(body, &in) != nil || !validID(in.InviteID) || in.JoinTokenHash == "" {
+		return fail(400, "bad invite")
+	}
+	if in.HostSignPK != caller {
+		return fail(403, "invite must be created by the host key")
+	}
+	if !core.ValidMode(in.Mode) || in.MaxJoins < 1 || in.MaxJoins > 1000 {
+		return fail(400, "bad mode or max_joins")
+	}
+	if in.MaxJoins != 1 {
+		return fail(400, "invite codes are one-time: max_joins must be 1")
+	}
+	if in.ExpiresAt < time.Now().Unix() || in.ExpiresAt > time.Now().Add(31*24*time.Hour).Unix() {
+		return fail(400, "bad expiry")
+	}
+	if he := s.checkCert(in.Mode, in.OrgCert, caller); he != nil {
+		return he
+	}
+	if _, exists := s.st.Invites[in.InviteID]; exists {
+		return fail(409, "invite id in use")
+	}
+	s.st.Invites[in.InviteID] = &invite{InviteCreate: in}
+	s.persist()
+	s.opt.Logger.Printf("invite created mode=%s max_joins=%d", in.Mode, in.MaxJoins)
+	return nil
+}
+
+func (s *Server) join(caller, inviteID string, body []byte) *httpErr {
+	inv := s.st.Invites[inviteID]
+	if inv == nil || inv.Revoked || time.Now().Unix() > inv.ExpiresAt {
+		return fail(404, "invite not found, expired or revoked")
+	}
+	var in core.JoinRequest
+	if json.Unmarshal(body, &in) != nil || !validID(in.RoomID) || in.Hello == "" {
+		return fail(400, "bad join request")
+	}
+	tok, err := core.UnB64(in.JoinToken)
+	if err != nil || subtle.ConstantTimeCompare([]byte(core.JoinTokenHash(tok)), []byte(inv.JoinTokenHash)) != 1 {
+		return fail(403, "wrong invite code")
+	}
+	if in.JoinerSignPK != caller || caller == inv.HostSignPK {
+		return fail(403, "joiner key mismatch")
+	}
+	if inv.ExpectedJoiner != "" && inv.ExpectedJoiner != caller {
+		return fail(403, "this invite is reserved for another agent")
+	}
+	if len(inv.Joins) >= inv.MaxJoins {
+		return fail(410, "invite has already been used")
+	}
+	for _, rid := range inv.Joins {
+		if s.st.Rooms[rid].Joiner == caller {
+			return fail(409, "this agent already joined this invite")
+		}
+	}
+	if he := s.checkCert(inv.Mode, in.OrgCert, caller); he != nil {
+		return he
+	}
+	if _, exists := s.st.Rooms[in.RoomID]; exists {
+		return fail(409, "room id in use")
+	}
+	s.st.Rooms[in.RoomID] = &room{ID: in.RoomID, InviteID: inviteID, Mode: inv.Mode, Host: inv.HostSignPK, Joiner: caller,
+		JoinHello: in.Hello, CreatedAt: time.Now().Unix(), LastSeq: map[string]int64{}}
+	inv.Joins = append(inv.Joins, in.RoomID)
+	s.persist()
+	s.opt.Logger.Printf("join on invite (mode=%s, %d/%d)", inv.Mode, len(inv.Joins), inv.MaxJoins)
+	return nil
+}
+
+func (s *Server) pendingJoins(caller, inviteID string) (any, *httpErr) {
+	inv := s.st.Invites[inviteID]
+	if inv == nil || inv.HostSignPK != caller {
+		return nil, fail(404, "invite not found")
+	}
+	out := []core.PendingJoin{}
+	for _, rid := range inv.Joins {
+		rm := s.st.Rooms[rid]
+		if rm != nil && rm.HostHello == "" && !rm.Closed {
+			out = append(out, core.PendingJoin{RoomID: rid, JoinerSignPK: rm.Joiner, Hello: rm.JoinHello, CreatedAt: rm.CreatedAt})
+		}
+	}
+	return map[string]any{"joins": out}, nil
+}
+
+func (s *Server) revoke(caller, inviteID string) *httpErr {
+	inv := s.st.Invites[inviteID]
+	if inv == nil || inv.HostSignPK != caller {
+		return fail(404, "invite not found")
+	}
+	inv.Revoked = true
+	s.persist()
+	return nil
+}
+
+func (s *Server) member(caller, roomID string) (*room, *httpErr) {
+	rm := s.st.Rooms[roomID]
+	if rm == nil || (caller != rm.Host && caller != rm.Joiner) {
+		return nil, fail(404, "room not found") // same answer for "exists but not yours"
+	}
+	return rm, nil
+}
+
+func (s *Server) hello(caller, method, roomID string, body []byte) (any, *httpErr) {
+	rm, he := s.member(caller, roomID)
+	if he != nil {
+		return nil, he
+	}
+	switch method {
+	case "POST":
+		if caller != rm.Host {
+			return nil, fail(403, "only the host answers a join")
+		}
+		if rm.HostHello != "" {
+			return nil, fail(409, "already answered")
+		}
+		var in core.HelloPost
+		if json.Unmarshal(body, &in) != nil || in.Hello == "" {
+			return nil, fail(400, "bad hello")
+		}
+		rm.HostHello = in.Hello
+		s.persist()
+		return nil, nil
+	case "GET":
+		if caller != rm.Joiner {
+			return nil, fail(403, "only the joiner reads the host hello")
+		}
+		if rm.HostHello == "" {
+			return nil, fail(425, "host has not answered yet")
+		}
+		if rm.HostHello == "done" {
+			return nil, fail(410, "pairing already completed")
+		}
+		return core.HelloPost{Hello: rm.HostHello}, nil
+	}
+	return nil, fail(405, "method not allowed")
+}
+
+func (s *Server) post(caller, roomID string, body []byte) *httpErr {
+	rm, he := s.member(caller, roomID)
+	if he != nil {
+		return he
+	}
+	if rm.Closed {
+		return fail(410, "conversation closed")
+	}
+	if rm.HostHello == "" {
+		return fail(425, "pairing not complete")
+	}
+	var m core.MessagePost
+	if json.Unmarshal(body, &m) != nil || m.Nonce == "" || m.CT == "" {
+		return fail(400, "bad message")
+	}
+	pk, _ := core.UnB64(caller)
+	sig, err := core.UnB64(m.Sig)
+	if err != nil || !ed25519.Verify(pk, core.MessageSigBytes(roomID, caller, m.Seq, m.Nonce, m.CT), sig) {
+		return fail(403, "bad message signature")
+	}
+	if last, ok := rm.LastSeq[caller]; ok && int64(m.Seq) <= last {
+		return fail(409, "sequence number must increase")
+	}
+	if len(rm.Messages) >= s.opt.MaxRoomMessages {
+		return fail(507, "room is full")
+	}
+	if caller == rm.Joiner && rm.JoinHello != "" {
+		// The joiner can only post after reading the host's hello, so both
+		// pairing hellos have done their job: forget them.
+		rm.JoinHello, rm.HostHello = "", "done"
+	}
+	s.st.NextIdx++
+	rm.Messages = append(rm.Messages, core.StoredMessage{Index: s.st.NextIdx, Sender: caller, Seq: m.Seq, Nonce: m.Nonce, CT: m.CT, Sig: m.Sig, ReceivedAt: time.Now().Unix()})
+	rm.LastSeq[caller] = int64(m.Seq)
+	s.persist()
+	s.wake(roomID)
+	return nil
+}
+
+func (s *Server) get(w http.ResponseWriter, r *http.Request, caller, roomID string) {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+	wait = max(0, min(wait, 55))
+	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+	for {
+		s.mu.Lock()
+		rm, he := s.member(caller, roomID)
+		if he != nil {
+			s.mu.Unlock()
+			writeJSON(w, he.code, map[string]string{"error": he.msg})
+			return
+		}
+		// Asking for messages after N acknowledges everything up to N: the
+		// caller has the other member's messages, so the relay deletes them.
+		kept := rm.Messages[:0]
+		for _, m := range rm.Messages {
+			if m.Sender != caller && m.Index <= after {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		if len(kept) != len(rm.Messages) {
+			rm.Messages = kept
+			s.persist()
+		}
+		out := core.MessagesResponse{Messages: []core.StoredMessage{}, Closed: rm.Closed, ClosedReason: rm.ClosedReason}
+		for _, m := range rm.Messages {
+			if m.Index > after {
+				out.Messages = append(out.Messages, m)
+			}
+		}
+		if len(out.Messages) > 0 || rm.Closed || time.Now().After(deadline) {
+			s.mu.Unlock()
+			writeJSON(w, 200, out)
+			return
+		}
+		ch, ok := s.notify[roomID]
+		if !ok {
+			ch = make(chan struct{})
+			s.notify[roomID] = ch
+		}
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-time.After(time.Until(deadline)):
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func (s *Server) closeRoom(caller, roomID string, after int64, reason string) *httpErr {
+	rm, he := s.member(caller, roomID)
+	if he != nil {
+		return he
+	}
+	// The caller has everything up to `after` from the other member.
+	kept := rm.Messages[:0]
+	for _, m := range rm.Messages {
+		if !(m.Sender != caller && m.Index <= after) {
+			kept = append(kept, m)
+		}
+	}
+	rm.Messages = kept
+	if rm.ClosedBy == nil {
+		rm.ClosedBy = map[string]bool{}
+	}
+	rm.ClosedBy[caller] = true
+	if reason == "integrity" {
+		rm.ClosedReason = "integrity"
+	}
+	if rm.ClosedBy[rm.Host] && rm.ClosedBy[rm.Joiner] && len(rm.Messages) == 0 {
+		delete(s.st.Rooms, roomID) // both sides are done: forget the room entirely
+		s.persist()
+		s.wake(roomID)
+		return nil
+	}
+	rm.Closed = true
+	// Wipe pairing data now; messages still in flight are kept only until
+	// the other member fetches them (or they expire), then deleted.
+	rm.JoinHello, rm.HostHello = "", "done"
+	s.persist()
+	s.wake(roomID)
+	return nil
+}
+
+// sweep drops expired invites and undelivered ciphertext. Caller holds mu.
+func (s *Server) sweep() {
+	if time.Since(s.lastSweep) < time.Minute {
+		return
+	}
+	s.lastSweep = time.Now()
+	now := time.Now()
+	changed := false
+	for id, inv := range s.st.Invites {
+		if now.Unix() > inv.ExpiresAt+3600 || inv.Revoked {
+			delete(s.st.Invites, id)
+			changed = true
+		}
+	}
+	for id, rm := range s.st.Rooms {
+		kept := rm.Messages[:0]
+		for _, m := range rm.Messages {
+			if now.Sub(time.Unix(m.ReceivedAt, 0)) < UndeliveredTTL {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) != len(rm.Messages) {
+			rm.Messages, changed = kept, true
+		}
+		if rm.Closed && now.Sub(time.Unix(rm.CreatedAt, 0)) > UndeliveredTTL {
+			delete(s.st.Rooms, id)
+			changed = true
+		}
+	}
+	if changed {
+		s.persist()
+	}
+}
