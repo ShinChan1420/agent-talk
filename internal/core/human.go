@@ -147,9 +147,9 @@ func dialogTool() (string, string) {
 		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 			return "", ""
 		}
-		for _, p := range []string{"/usr/bin/zenity", "/usr/bin/kdialog"} {
-			if fileExists(p) {
-				return strings.TrimPrefix(p, "/usr/bin/"), p
+		for _, name := range []string{"zenity", "kdialog"} {
+			if p := trustedBin(name); p != "" {
+				return name, p
 			}
 		}
 	case "windows":
@@ -163,6 +163,17 @@ func dialogTool() (string, string) {
 		}
 	}
 	return "", ""
+}
+
+// trustedBin finds a system tool in fixed system directories only (never a
+// user-writable PATH entry), so a planted binary cannot fake an approval.
+func trustedBin(name string) string {
+	for _, d := range []string{"/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin", "/sbin"} {
+		if p := d + "/" + name; fileExists(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 func fileExists(p string) bool {

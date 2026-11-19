@@ -95,7 +95,7 @@ func (s *side) must(name string, args map[string]any) string {
 
 func (s *side) cli(args ...string) (string, error) {
 	cmd := exec.Command(s.bin, args...)
-	cmd.Env = append(os.Environ(), "AGENTLINK_DATA_DIR="+s.dir)
+	cmd.Env = append(os.Environ(), "AGENTLINK_TEST_NO_OS_LOCK=1", "AGENTLINK_DATA_DIR="+s.dir)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -143,7 +143,7 @@ func TestRealProcesses(t *testing.T) {
 			t.Fatalf("init: %v %s", err, out)
 		}
 		cmd := exec.Command(bin, "serve")
-		cmd.Env = append(os.Environ(), "AGENTLINK_DATA_DIR="+dir)
+		cmd.Env = append(os.Environ(), "AGENTLINK_TEST_NO_OS_LOCK=1", "AGENTLINK_DATA_DIR="+dir)
 		client := mcp.NewClient(&mcp.Implementation{Name: name + "-client", Version: "1"}, &mcp.ClientOptions{ElicitationHandler: s.human.handle})
 		cs, err := client.Connect(context.Background(), &mcp.CommandTransport{Command: cmd}, nil)
 		if err != nil {

@@ -48,6 +48,11 @@ func (s *Store) SaveStorage(sc *StorageConfig) error { return s.writeSealed("sto
 // for their password (macOS authorization dialog / Linux polkit). Tests
 // replace it.
 var Privileged = func(ctx context.Context, reason string, argv []string) error {
+	// Test harnesses set this so automated runs never pop a real admin
+	// prompt or lock files on the developer's machine.
+	if os.Getenv("AGENTLINK_TEST_NO_OS_LOCK") == "1" {
+		return errors.New("OS-level locking disabled for tests")
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		var q []string
@@ -63,7 +68,7 @@ var Privileged = func(ctx context.Context, reason string, argv []string) error {
 		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 			return ErrNoApprover
 		}
-		if out, err := exec.CommandContext(ctx, "/usr/bin/pkexec", argv...).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(ctx, pkexecBin(), argv...).CombinedOutput(); err != nil {
 			return fmt.Errorf("not done (%s)", strings.TrimSpace(string(out)))
 		}
 		return nil
@@ -71,18 +76,32 @@ var Privileged = func(ctx context.Context, reason string, argv []string) error {
 	return errors.New("OS-level locking is not supported on this platform; records are still encrypted and sealed")
 }
 
+func pkexecBin() string {
+	if p := trustedBin("pkexec"); p != "" {
+		return p
+	}
+	return "/usr/bin/pkexec"
+}
+
+func chattrBin() string {
+	if p := trustedBin("chattr"); p != "" {
+		return p
+	}
+	return "/usr/bin/chattr"
+}
+
 func lockDirArgs(dir string) []string {
 	if runtime.GOOS == "darwin" {
 		return []string{"/usr/bin/chflags", "sappnd", dir} // system append-only: add files, never remove
 	}
-	return []string{"/usr/bin/chattr", "+a", dir}
+	return []string{chattrBin(), "+a", dir}
 }
 
 func lockFileArgs(f string) []string {
 	if runtime.GOOS == "darwin" {
 		return []string{"/usr/bin/chflags", "schg", f} // system immutable
 	}
-	return []string{"/usr/bin/chattr", "+i", f}
+	return []string{chattrBin(), "+i", f}
 }
 
 // SetupStorage lets the HUMAN choose (and optionally lock) the records folder.

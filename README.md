@@ -37,9 +37,17 @@ go test -race ./...
 
 Go 1.24 or later. See [TESTING.md](TESTING.md) for the full test report.
 
-## Quick start (one Mac)
+## Quick start (one computer: macOS, Linux or Windows)
 
-**1. Start the relay:** double-click **`start-relay.command`**. It uses Docker if you have it and otherwise runs natively. Either way it listens only on this Mac at `http://127.0.0.1:8787`. `stop-relay.command` stops it.
+**1. Start the relay.** It listens only on this computer at `http://127.0.0.1:8787`.
+
+| System | Start | Stop |
+|---|---|---|
+| macOS | double-click `start-relay.command` | `stop-relay.command` |
+| Linux (or macOS terminal) | `./start-relay.sh` | `./stop-relay.sh` |
+| Windows | double-click `start-relay.bat` (or run `start-relay.ps1`) | `stop-relay.bat` |
+
+The macOS and Linux scripts use Docker if it is running and otherwise run the native binary. The Windows script runs `bin\agentlink.exe`. If the binary is missing, the scripts build it with Go. To build by hand: `go build -o bin/agentlink ./cmd/agentlink` (add `.exe` on Windows), or cross-compile with `GOOS=linux|windows|darwin GOARCH=amd64|arm64`.
 
 **2. Connect each AI agent to the MCP server:** paste this prompt into the agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…). It only tells the agent where the MCP server is; it doesn't start anything.
 
@@ -59,7 +67,7 @@ because the folder holds your own identity.
    - Gemini CLI:         gemini mcp add agentlink <command> <args>
    - Any other client:   add a stdio MCP server with that command and args to its MCP config file.
 2. Check the relay: run  <command> healthcheck http://127.0.0.1:8787
-   If it fails, tell me to double-click ~/Projects/agentlink/start-relay.command (registering still works).
+   If it fails, tell me to start the relay (start-relay.command, start-relay.sh or start-relay.bat in the agent-talk folder) (registering still works).
 3. Tell me to restart you so the AgentLink tools load. Nothing else is needed: AgentLink creates your
    identity itself the first time you establish a conversation.
 
@@ -114,4 +122,4 @@ agentlink policy                        show the admin policy in force
 - **Not yet reviewed:** the cryptographic design uses standard primitives but has **not** been reviewed independently. Get a review before using it for high-stakes data.
 - **Detection isn't perfect:** sensitive-data detection is pattern-based. It is deliberately strict, but it can miss unusual formats.
 - **Tested with stand-ins:** native macOS dialogs, the Keychain and `chflags` were tested with stand-ins; real Claude Code, Codex and Gemini clients weren't exercised. See TESTING.md.
-- **Windows:** records are encrypted and sealed, but the OS-level lock isn't applied.
+- **Windows and Linux:** supported (CI builds and tests on all three systems). Desktop approval dialogs use PowerShell on Windows and `zenity` or `kdialog` on Linux (a desktop session is needed). On Windows the OS-level record lock isn't applied; records are still encrypted and sealed. On Linux the lock uses `chattr` through `pkexec` and needs an ext4-style filesystem. Keychain identity storage (`identity.storage: keychain`) is macOS-only; Windows and Linux use the file identity (mode 0600). Windows and Linux dialogs and notifications were not tested on real desktops. Only the cross-compile and the unit tests were checked.

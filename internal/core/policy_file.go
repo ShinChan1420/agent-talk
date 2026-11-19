@@ -16,6 +16,9 @@ import (
 
 var PolicyPath = defaultPolicyPath()
 
+// policyOwnerCheck is a variable so tests can run without being root.
+var policyOwnerCheck = checkPolicyOwnership
+
 // AllowFileIdentityForMigration lets `agentlink identity move-to-keychain`
 // open a file-based identity when the policy demands the keychain.
 var AllowFileIdentityForMigration bool
@@ -50,7 +53,7 @@ func loadPolicy() (*Policy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin policy %s: %w", PolicyPath, err)
 	}
-	if err := checkPolicyOwnership(PolicyPath); err != nil {
+	if err := policyOwnerCheck(PolicyPath); err != nil {
 		return nil, fmt.Errorf("REFUSING TO START: admin policy %s is not protected: %w. Fix with: sudo chown root %q && sudo chmod 644 %q", PolicyPath, err, PolicyPath, PolicyPath)
 	}
 	var p Policy

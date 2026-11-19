@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 )
 
 // SendRawEnvelope lets tests play a malicious (but correctly paired) peer
@@ -44,4 +46,24 @@ func (a *Agent) RewriteRecordForTest(room string, edit func([]Record) []Record) 
 	}
 	a.markVerified(room)
 	return nil
+}
+
+func init() {
+	// Policy files are normally required to be root-owned. Test files are
+	// owned by whoever runs the tests, so for non-root runs check only the
+	// "writable by others" rule.
+	if os.Geteuid() > 0 {
+		policyOwnerCheck = func(path string) error {
+			for _, p := range []string{path, filepath.Dir(path)} {
+				st, err := os.Stat(p)
+				if err != nil {
+					return err
+				}
+				if st.Mode().Perm()&0o022 != 0 {
+					return errors.New(p + " is writable by non-root users")
+				}
+			}
+			return nil
+		}
+	}
 }
