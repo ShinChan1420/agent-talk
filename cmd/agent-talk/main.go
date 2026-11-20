@@ -38,7 +38,7 @@ Run
   agent-talk notify-test   play the normal and urgent notifications
 
 Human-only supervision (run it yourself in a terminal)
-  agent-talk confirm CONV_ID               confirm the other agent's identity (type the safety number they read you)
+  agent-talk confirm CONV_ID               confirm the other agent's identity (compare safety numbers)
   agent-talk contacts                      list known peer identities
   agent-talk contacts revoke FINGERPRINT   refuse a key from now on (impostor, leaked key)
   agent-talk pending                       list requests waiting for approval

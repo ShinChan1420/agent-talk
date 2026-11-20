@@ -186,7 +186,7 @@ func TestRealProcesses(t *testing.T) {
 		t.Fatalf("identity cards missing: %+v", conv)
 	}
 
-	// 3. Both humans "phone" each other and type the safety number.
+	// 3. Both humans "phone" each other and confirm the safety numbers match.
 	alice.human.sn, bob.human.sn = sn, sn
 	if out, isErr := bob.call("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "hi"}); !isErr {
 		t.Fatalf("sent before confirmation: %s", out)

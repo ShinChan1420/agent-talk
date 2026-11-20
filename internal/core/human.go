@@ -24,8 +24,8 @@ import (
 type Approver interface {
 	// Ask shows a yes/no decision. Default answer is no.
 	Ask(ctx context.Context, title, detail string) (approved bool, note string, err error)
-	// AskText asks the human to type something (e.g. the safety number the
-	// other person read out). ok=false means the human cancelled.
+	// AskText asks the human to type something (e.g. the one-time code).
+	// ok=false means the human cancelled.
 	AskText(ctx context.Context, title, detail, label string) (text string, ok bool, err error)
 	// AskDanger shows a red/stop warning with "Confirm" and "Dismiss";
 	// Dismiss is the default.

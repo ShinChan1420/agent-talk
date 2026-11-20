@@ -238,11 +238,11 @@ func TestOneTimeCodeNeverStoredInPlaintextAndWipedAfterUse(t *testing.T) {
 func TestFolderPathsAsMacUsersPasteThem(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	cases := map[string]string{
-		`'/Users/xinchen/Projects/Agent Conversation'`:         "/Users/xinchen/Projects/Agent Conversation",
-		`"/Users/xinchen/Projects/Agent Conversation"`:         "/Users/xinchen/Projects/Agent Conversation",
-		`/Users/xinchen/Projects/Agent\ Conversation`:          "/Users/xinchen/Projects/Agent Conversation",
-		`  /Users/xinchen/Projects/Agent Conversation/ `:       "/Users/xinchen/Projects/Agent Conversation",
-		`file:///Users/xinchen/Projects/Agent%20Conversation/`: "/Users/xinchen/Projects/Agent Conversation",
+		`'/Users/alice/Projects/Agent Conversation'`:         "/Users/alice/Projects/Agent Conversation",
+		`"/Users/alice/Projects/Agent Conversation"`:         "/Users/alice/Projects/Agent Conversation",
+		`/Users/alice/Projects/Agent\ Conversation`:          "/Users/alice/Projects/Agent Conversation",
+		`  /Users/alice/Projects/Agent Conversation/ `:       "/Users/alice/Projects/Agent Conversation",
+		`file:///Users/alice/Projects/Agent%20Conversation/`: "/Users/alice/Projects/Agent Conversation",
 		`~/Documents`:    filepath.Join(home, "Documents"),
 		`'~/My Records'`: filepath.Join(home, "My Records"),
 	}

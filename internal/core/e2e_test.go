@@ -156,7 +156,7 @@ func pair(t testing.TB, host, joiner *core.Agent, mode string) (string, string) 
 	if hr.NewConversations[0].SafetyNumber != jr.NewConversations[0].SafetyNumber {
 		t.Fatal("safety numbers differ")
 	}
-	// Both humans phone each other, type the safety number, and confirm.
+	// Both humans phone each other and confirm the safety numbers match.
 	sn := hr.NewConversations[0].SafetyNumber
 	room := hr.NewConversations[0].ConversationID
 	if r := must(host.ConfirmPeer(ctx, &yesApprover{sn: sn}, room)); !r.Confirmed {

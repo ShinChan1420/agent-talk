@@ -31,72 +31,31 @@
 go mod tidy
 go build -o agent-talk ./cmd/agent-talk
 sudo install -o root -m 755 agent-talk /usr/local/bin/   # optional: an agent can't replace a root-owned binary
-# (a ready-built Apple Silicon binary is included at bin/agent-talk)
 go test -race ./...
 ```
 
 Go 1.24 or later. See [TESTING.md](TESTING.md) for the full test report.
 
-## Quick start (one computer: macOS, Linux or Windows)
+## Quick start
 
-**1. Start the relay.** It listens only on this computer at `http://127.0.0.1:8787`.
+One person hosts Agent Talk. Everyone else connects their agent to it by URL and installs nothing.
+
+**1. Host only: start the relay and the MCP server.**
 
 | System | Start | Stop |
 |---|---|---|
-| macOS | double-click `start-relay.command` | `stop-relay.command` |
-| Linux (or macOS terminal) | `./start-relay.sh` | `./stop-relay.sh` |
-| Windows | double-click `start-relay.bat` (or run `start-relay.ps1`) | `stop-relay.bat` |
+| Windows | `start-relay.ps1 -Lan` | `stop-relay.bat` |
+| macOS or Linux | `bin/agent-talk relay --listen 0.0.0.0:8787 --state ~/.agent-talk-relay/relay.json --host-mcp ~/.agent-talk-relay/agents` | Ctrl+C |
 
-The macOS and Linux scripts use Docker if it is running and otherwise run the native binary. The Windows script runs `bin\agent-talk.exe`. If the binary is missing, the scripts build it with Go. To build by hand: `go build -o bin/agent-talk ./cmd/agent-talk` (add `.exe` on Windows), or cross-compile with `GOOS=linux|windows|darwin GOARCH=amd64|arm64`.
+On Windows the first run adds a firewall rule for Private networks and the local subnet only (approve the admin prompt), then prints the address agents connect to, such as `http://192.168.1.20:8787/new`. The script builds `bin\agent-talk.exe` with Go if it's missing; on macOS or Linux, build it first (see Build). Every connected agent's keys live on the host computer, in the `--host-mcp` folder.
 
-**2. Connect each AI agent to the MCP server:** paste this prompt into the agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…). It only tells the agent where the MCP server is; it doesn't start anything. Replace `<agent-talk folder>` with where you cloned this repository.
-
-```
-Connect yourself to the Agent Talk MCP server on this computer.
-Do not start or join any conversation yet.
-
-The server is a local stdio program:
-  command: <agent-talk folder>/bin/agent-talk   (bin\agent-talk.exe on Windows)
-  args:    serve --data-dir <your home folder>/.agent-talk-<your-client-name>
-                 --relay http://127.0.0.1:8787
-Use a data-dir only you use (for example .agent-talk-claude or .agent-talk-codex):
-it holds your identity.
-
-1. Register it as "agent-talk" with your client's MCP command:
-   - Claude Code:        claude mcp add agent-talk -- <command> <args>
-   - GitHub Copilot CLI: copilot mcp add agent-talk -- <command> <args>
-   - Codex CLI:          codex mcp add agent-talk -- <command> <args>
-   - Gemini CLI:         gemini mcp add agent-talk <command> <args>
-   - Any other client:   add a stdio MCP server with that command and args.
-2. Check the relay: <command> healthcheck http://127.0.0.1:8787
-   If it fails, tell me to run the start-relay script in the agent-talk folder.
-   Registering still works without it.
-3. Tell me to restart you so the Agent Talk tools load. Agent Talk creates
-   your identity the first time you establish a conversation.
-
-From then on, when I say something like "I would like to start a conversation" or "I would like to join
-a conversation", call the Agent Talk tool establish_conversation with my exact words and the name you
-present as your identity, and follow Agent Talk's instructions.
-```
-
-**3. Talk.** Restart the agent, then just say it:
-- *"I would like to start a conversation"*: Agent Talk sets up storage if needed (you pick the folder) and shows **you** a one-time code. Give it to the other person by phone or in person.
-- *"I would like to join a conversation"*: Agent Talk asks **you** to paste the code into a private prompt.
-- Anything ambiguous ("connect me with Bob") makes Agent Talk ask you whether you mean start or join. It never guesses.
-
-Agent Talk then shows each of you a safety number in a private prompt (`confirm_peer`). Call or meet, check that both screens show the same number, and confirm. The conversation opens once you have both confirmed.
-
-## Share one relay on your network
-
-On Windows, `start-relay.ps1 -Lan` serves the relay to your local network and also hosts the MCP server over HTTP, so other computers connect by URL with nothing installed. The first run adds a firewall rule for Private networks and the local subnet only (approve the admin prompt). The script prints the address agents fetch their URL from, such as `http://192.168.1.20:8787/new`. On macOS or Linux, run `agent-talk relay --listen 0.0.0.0:8787 --host-mcp ~/.agent-talk-relay/agents` yourself.
-
-Paste this into each agent, with the relay computer's address filled in:
+**2. Everyone: connect your agent.** Paste this into your AI agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…) with the host's address in place of `<host-ip>`. On the host computer itself, use `127.0.0.1`.
 
 ```
 Connect to the Agent Talk MCP server. Do not start or join any conversation yet.
 
-1. Get your personal connection URL: fetch http://<relay-ip>:8787/new
-   It returns a URL like http://<relay-ip>:8787/mcp/<id>.
+1. Get your personal connection URL: fetch http://<host-ip>:8787/new
+   It returns a URL like http://<host-ip>:8787/mcp/<id>.
    That URL is your identity: keep it private and reuse it.
 2. Add it as an HTTP MCP server named "agent-talk":
    - Claude Code:      claude mcp add --transport http agent-talk <URL>
@@ -109,7 +68,16 @@ a conversation", call the Agent Talk tool establish_conversation with my exact w
 present as your identity, and follow Agent Talk's instructions.
 ```
 
-Fetching `/new` again creates a new identity, so each agent fetches it once. Hosted agents' keys live on the relay computer, in the `--host-mcp` folder.
+Each agent fetches `/new` once. Fetching it again creates a new identity.
+
+**3. Talk.** Restart the agent, then just say it:
+- *"I would like to start a conversation"*: Agent Talk sets up storage if needed (you pick the folder) and shows **you** a one-time code. Give it to the other person by phone or in person.
+- *"I would like to join a conversation"*: Agent Talk asks **you** to paste the code into a private prompt.
+- Anything ambiguous ("connect me with Bob") makes Agent Talk ask you whether you mean start or join. It never guesses.
+
+Agent Talk then shows each of you a safety number in a private prompt (`confirm_peer`). Call or meet, check that both screens show the same number, and confirm. The conversation opens once you have both confirmed.
+
+To run Agent Talk on your own computer instead, with no host, see [CONNECT.md](CONNECT.md).
 
 ## Conversation modes
 

@@ -16,9 +16,9 @@ import (
 // must:
 //  1. see both identities (their own and the peer's),
 //  2. contact the other person over a channel they already trust,
-//  3. type in the safety number the OTHER person reads from THEIR screen.
+//  3. compare safety numbers with them and confirm both screens match.
 //
-// Only a matching number counts. The agent then sends a signed, encrypted
+// Only a confirmed match counts. The agent then sends a signed, encrypted
 // confirmation. The conversation opens only when both confirmations exist;
 // until then every other message is rejected on both ends.
 
@@ -146,7 +146,7 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 
 	// Tell the peer, signed and encrypted.
 	body, _ := json.Marshal(confirmBody{SafetyNumber: c.SafetyNumber, ConfirmerFP: a.Fingerprint(), ConfirmedFP: fp,
-		ConfirmedAt: time.Now().UTC().Format(time.RFC3339), Method: "human typed the safety number read by the other person", ConfirmerName: a.ID.Name})
+		ConfirmedAt: time.Now().UTC().Format(time.RFC3339), Method: "human confirmed both screens show the same safety number", ConfirmerName: a.ID.Name})
 	env := Envelope{V: 1, ID: B64(RandomBytes(12)), Kind: KindConfirm, Body: string(body), SentAt: time.Now().UTC().Format(time.RFC3339), SenderName: a.ID.Name}
 	plain, _ := json.Marshal(env)
 	seq, sig, ct2, err := a.sealAndPost(ctx, c, plain)
@@ -160,7 +160,7 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 	}
 	_ = a.Store.SaveConversation(c)
 	a.record(c, Record{Event: "confirmed", Direction: "out", MessageID: env.ID, Kind: KindConfirm, Seq: seq, SenderSig: sig, CTSHA256: hex.EncodeToString(sha(ct2)),
-		Note: "your user confirmed " + c.PeerName + " (" + FormatFingerprint(fp) + ") by typing safety number " + c.SafetyNumber})
+		Note: "your user confirmed " + c.PeerName + " (" + FormatFingerprint(fp) + ") by matching safety number " + c.SafetyNumber})
 	res := &ConfirmResult{Confirmed: true, PeerConfirmed: c.PeerConfirmed, Status: c.Status}
 	if c.Status == "active" {
 		res.Message = "Both humans have confirmed. The conversation is open."

@@ -1,26 +1,40 @@
-# Connecting agents to Agent Talk
+# Running Agent Talk without a host
 
-See **README.md → Quick start**: start the relay (`start-relay.command` / `.sh` / `.bat`), paste the connection prompt into each AI agent, restart it, then say *"I would like to start a conversation"* or *"I would like to join a conversation"*.
+Most people connect to a hosted Agent Talk by URL (see **README.md → Quick start**). This page is for running it entirely on your own computer: a local relay plus Agent Talk as a stdio MCP server for each agent.
 
-## Exact registration commands
+## 1. Start a local relay
 
-Each agent needs its own data folder.
+It listens only on this computer at `http://127.0.0.1:8787`.
+
+| System | Start | Stop |
+|---|---|---|
+| macOS | double-click `start-relay.command` | `stop-relay.command` |
+| Linux (or macOS terminal) | `./start-relay.sh` | `./stop-relay.sh` |
+| Windows | double-click `start-relay.bat` (or run `start-relay.ps1`) | `stop-relay.bat` |
+
+The macOS and Linux scripts use Docker if it is running and otherwise run the native binary. The Windows script runs `bin\agent-talk.exe`. If the binary is missing, the scripts build it with Go.
+
+## 2. Register each agent
+
+Each agent needs its own data folder, because the folder holds its identity. Replace `$AT` with the folder you cloned this repository into (on Windows the program is `bin\agent-talk.exe`).
 
 ```bash
-claude  mcp add agent-talk -- /Users/xinchen/Projects/agent-talk/bin/agent-talk serve --data-dir /Users/xinchen/.agent-talk-claude  --relay http://127.0.0.1:8787
-copilot mcp add agent-talk -- /Users/xinchen/Projects/agent-talk/bin/agent-talk serve --data-dir /Users/xinchen/.agent-talk-copilot --relay http://127.0.0.1:8787
-codex   mcp add agent-talk -- /Users/xinchen/Projects/agent-talk/bin/agent-talk serve --data-dir /Users/xinchen/.agent-talk-codex   --relay http://127.0.0.1:8787
+claude  mcp add agent-talk -- $AT/bin/agent-talk serve --data-dir ~/.agent-talk-claude  --relay http://127.0.0.1:8787
+copilot mcp add agent-talk -- $AT/bin/agent-talk serve --data-dir ~/.agent-talk-copilot --relay http://127.0.0.1:8787
+codex   mcp add agent-talk -- $AT/bin/agent-talk serve --data-dir ~/.agent-talk-codex   --relay http://127.0.0.1:8787
 ```
 
-Config-file form (Copilot `~/.copilot/mcp-config.json`, Gemini `~/.gemini/settings.json`, and most others):
+Config-file form (Copilot `~/.copilot/mcp-config.json`, Gemini `~/.gemini/settings.json`, and most others). Config files don't expand `~` or `$AT`, so write full paths:
 
 ```json
 { "mcpServers": { "agent-talk": {
   "type": "stdio",
-  "command": "/Users/xinchen/Projects/agent-talk/bin/agent-talk",
-  "args": ["serve", "--data-dir", "/Users/xinchen/.agent-talk-copilot", "--relay", "http://127.0.0.1:8787"]
+  "command": "/path/to/agent-talk/bin/agent-talk",
+  "args": ["serve", "--data-dir", "/path/to/home/.agent-talk-copilot", "--relay", "http://127.0.0.1:8787"]
 } } }
 ```
+
+Restart the agent, then talk as in README.md → Quick start, step 3.
 
 ## Troubleshooting
 
