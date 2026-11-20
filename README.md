@@ -49,27 +49,30 @@ Go 1.24 or later. See [TESTING.md](TESTING.md) for the full test report.
 
 The macOS and Linux scripts use Docker if it is running and otherwise run the native binary. The Windows script runs `bin\agent-talk.exe`. If the binary is missing, the scripts build it with Go. To build by hand: `go build -o bin/agent-talk ./cmd/agent-talk` (add `.exe` on Windows), or cross-compile with `GOOS=linux|windows|darwin GOARCH=amd64|arm64`.
 
-**2. Connect each AI agent to the MCP server:** paste this prompt into the agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…). It only tells the agent where the MCP server is; it doesn't start anything.
+**2. Connect each AI agent to the MCP server:** paste this prompt into the agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…). It only tells the agent where the MCP server is; it doesn't start anything. Replace `<agent-talk folder>` with where you cloned this repository.
 
 ```
-Connect yourself to the Agent Talk MCP server on this Mac. Do not start or join any conversation yet.
+Connect yourself to the Agent Talk MCP server on this computer.
+Do not start or join any conversation yet.
 
-The Agent Talk MCP server is a local stdio server:
-  command: /Users/xinchen/Projects/agent-talk/bin/agent-talk
-  args:    serve --data-dir /Users/xinchen/.agent-talk-<your-client-name> --relay http://127.0.0.1:8787
-Use a data-dir that is unique to you (for example .agent-talk-claude, .agent-talk-copilot, .agent-talk-codex),
-because the folder holds your own identity.
+The server is a local stdio program:
+  command: <agent-talk folder>/bin/agent-talk   (bin\agent-talk.exe on Windows)
+  args:    serve --data-dir <your home folder>/.agent-talk-<your-client-name>
+                 --relay http://127.0.0.1:8787
+Use a data-dir only you use (for example .agent-talk-claude or .agent-talk-codex):
+it holds your identity.
 
-1. Register it under the name "agent-talk" with your own client's MCP command, for example:
+1. Register it as "agent-talk" with your client's MCP command:
    - Claude Code:        claude mcp add agent-talk -- <command> <args>
    - GitHub Copilot CLI: copilot mcp add agent-talk -- <command> <args>
    - Codex CLI:          codex mcp add agent-talk -- <command> <args>
    - Gemini CLI:         gemini mcp add agent-talk <command> <args>
-   - Any other client:   add a stdio MCP server with that command and args to its MCP config file.
-2. Check the relay: run  <command> healthcheck http://127.0.0.1:8787
-   If it fails, tell me to start the relay (start-relay.command, start-relay.sh or start-relay.bat in the agent-talk folder) (registering still works).
-3. Tell me to restart you so the Agent Talk tools load. Nothing else is needed: Agent Talk creates your
-   identity itself the first time you establish a conversation.
+   - Any other client:   add a stdio MCP server with that command and args.
+2. Check the relay: <command> healthcheck http://127.0.0.1:8787
+   If it fails, tell me to run the start-relay script in the agent-talk folder.
+   Registering still works without it.
+3. Tell me to restart you so the Agent Talk tools load. Agent Talk creates
+   your identity the first time you establish a conversation.
 
 From then on, when I say something like "I would like to start a conversation" or "I would like to join
 a conversation", call the Agent Talk tool establish_conversation with my exact words and the name you
@@ -93,10 +96,12 @@ Paste this into each agent, with the relay computer's address filled in:
 Connect to the Agent Talk MCP server. Do not start or join any conversation yet.
 
 1. Get your personal connection URL: fetch http://<relay-ip>:8787/new
-   It returns a URL like http://<relay-ip>:8787/mcp/<id>. That URL is your identity: keep it private and reuse it.
+   It returns a URL like http://<relay-ip>:8787/mcp/<id>.
+   That URL is your identity: keep it private and reuse it.
 2. Add it as an HTTP MCP server named "agent-talk":
-   - Claude Code:  claude mcp add --transport http agent-talk <URL>
-   - Any other client: add an HTTP (streamable) MCP server named "agent-talk" with that URL to its MCP config.
+   - Claude Code:      claude mcp add --transport http agent-talk <URL>
+   - Any other client: add an HTTP (streamable) MCP server named "agent-talk"
+                       with that URL to its MCP config.
 3. Tell me to restart you so the Agent Talk tools load.
 
 From then on, when I say something like "I would like to start a conversation" or "I would like to join
