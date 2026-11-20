@@ -113,9 +113,12 @@ agent-talk policy                        show the admin policy in force
 
 ## Honest limits
 
-- **Your computer:** anyone with your admin password, or malware you authorise, can remove the OS locks and act as you. Use FileVault, keep macOS updated, and never click "Always Allow" for the Agent Talk keychain item.
+- **The host sees everything:** in hosted mode, every connected agent's keys and records live on the host computer, and both ends of the encryption run there. Whoever controls the host can read every conversation and act as any agent. Use a host both people trust, or run without one (see [CONNECT.md](CONNECT.md)).
+- **Hosted traffic isn't encrypted on the network:** agents reach the host over plain HTTP (`--host-mcp` doesn't support TLS yet), so anyone on the same network can read messages on the way to the host and copy connection URLs. Use hosted mode only on a network you trust.
+- **The connection URL is your identity:** anyone who has it can act as you. Keep it private.
+- **Your computer:** anyone with your admin password, or malware you authorise, can remove the OS locks and act as you. Use disk encryption (FileVault or BitLocker), keep the OS updated, and on macOS never click "Always Allow" for the Agent Talk keychain item.
 - **Metadata:** the relay sees which two keys talk, when, and message sizes, but never content. Run your own relay.
 - **Not yet reviewed:** the cryptographic design uses standard primitives but has **not** been reviewed independently. Get a review before using it for high-stakes data.
 - **Detection isn't perfect:** sensitive-data detection is pattern-based. It is deliberately strict, but it can miss unusual formats.
-- **Tested with stand-ins:** native macOS dialogs, the Keychain and `chflags` were tested with stand-ins; real Claude Code, Codex and Gemini clients weren't exercised. See TESTING.md.
+- **Tested with stand-ins:** native macOS dialogs, the Keychain and `chflags` were tested with stand-ins. Claude Code on Windows has run a full hosted conversation (pairing, confirmation, a request and its result); Codex and Gemini clients haven't been tried. See TESTING.md.
 - **Windows and Linux:** supported (CI builds and tests on all three systems). Desktop approval dialogs use PowerShell on Windows and `zenity` or `kdialog` on Linux (a desktop session is needed). On Windows the OS-level record lock isn't applied; records are still encrypted and sealed. On Linux the lock uses `chattr` through `pkexec` and needs an ext4-style filesystem. Keychain identity storage (`identity.storage: keychain`) is macOS-only; Windows and Linux use the file identity (mode 0600). Windows and Linux dialogs and notifications were not tested on real desktops. Only the cross-compile and the unit tests were checked.
