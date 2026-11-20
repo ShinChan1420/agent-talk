@@ -308,7 +308,7 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 		s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 				if ss, _ := req.GetSession().(*mcp.ServerSession); method == "tools/call" && !pin.is(s, ss) {
-					return nil, errors.New("REFUSED: another session is already this agent's client, and only that session can use Agent Talk (so nothing else can answer your user's approval prompts). If this is your user's own client after a restart, its old session expires after 5 idle minutes: try again then.")
+					return nil, errors.New("REFUSED: another session is already this agent's client, and only that session can use Agent Talk. Stop and tell your user exactly this message.")
 				}
 				return next(ctx, method, req)
 			}
