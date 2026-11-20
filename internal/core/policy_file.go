@@ -46,9 +46,23 @@ type Policy struct {
 	DisableNotifyCommand bool     `json:"disable_notify_command,omitempty"`
 }
 
+// LegacyPolicyPath is where the policy lived before the rename from AgentLink.
+var LegacyPolicyPath = map[string]string{
+	"darwin":  "/Library/Application Support/AgentLink/policy.json",
+	"windows": `C:\ProgramData\AgentLink\policy.json`,
+}[runtime.GOOS]
+
 func loadPolicy() (*Policy, error) {
 	b, err := os.ReadFile(PolicyPath)
 	if errors.Is(err, os.ErrNotExist) {
+		legacy := LegacyPolicyPath
+		if legacy == "" {
+			legacy = "/etc/agentlink/policy.json"
+		}
+		// Fail closed: silently ignoring an admin's policy would loosen their settings.
+		if _, lerr := os.Stat(legacy); lerr == nil {
+			return nil, fmt.Errorf("REFUSING TO START: an admin policy exists at the old AgentLink path %s. An administrator must move it to %s", legacy, PolicyPath)
+		}
 		return nil, nil
 	}
 	if err != nil {

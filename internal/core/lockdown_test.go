@@ -244,3 +244,17 @@ func TestConfigCanOnlyTightenAndPolicyIsLocked(t *testing.T) {
 		t.Fatalf("writable policy accepted: %v", err)
 	}
 }
+
+func TestPolicyLeftAtOldPathRefusesToStart(t *testing.T) {
+	dir := t.TempDir()
+	oldP, oldL := core.PolicyPath, core.LegacyPolicyPath
+	defer func() { core.PolicyPath, core.LegacyPolicyPath = oldP, oldL }()
+	core.PolicyPath = filepath.Join(dir, "new", "policy.json")
+	core.LegacyPolicyPath = filepath.Join(dir, "policy.json")
+	os.WriteFile(core.LegacyPolicyPath, []byte(`{"incoming_threshold":"low"}`), 0o644)
+	cfg := filepath.Join(dir, "config.json")
+	os.WriteFile(cfg, []byte(`{"data_dir":"`+filepath.ToSlash(filepath.Join(dir, "d"))+`"}`), 0o600)
+	if _, err := core.LoadConfig(cfg); err == nil || !strings.Contains(err.Error(), "old AgentLink path") {
+		t.Fatalf("policy at the old path was ignored: %v", err)
+	}
+}
