@@ -1,4 +1,4 @@
-// Package relay is the AgentLink mailbox server.
+// Package relay is the Agent Talk mailbox server.
 //
 // Store-and-forward only: the relay keeps a message just until the other
 // member has received it, then deletes it. Pairing hellos are deleted once

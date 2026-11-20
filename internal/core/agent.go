@@ -28,7 +28,7 @@ type NeedsApprovalError struct {
 }
 
 func (e *NeedsApprovalError) Error() string {
-	return "BLOCKED: " + e.Title + ". This needs your user's approval, but there is no way to ask them here (the MCP client cannot show prompts and no desktop dialog is available). Nothing was done. Tell your user; they can approve from a desktop session or with `agentlink approve` on their own computer.\n\n" + e.Detail
+	return "BLOCKED: " + e.Title + ". This needs your user's approval, but there is no way to ask them here (the MCP client cannot show prompts and no desktop dialog is available). Nothing was done. Tell your user; they can approve from a desktop session or with `agent-talk approve` on their own computer.\n\n" + e.Detail
 }
 
 type Agent struct {
@@ -45,7 +45,7 @@ type Agent struct {
 	pendingWarns []string
 
 	vmu      sync.Mutex
-	verified map[string]verifiedStat // records known to be exactly as AgentLink left them
+	verified map[string]verifiedStat // records known to be exactly as Agent Talk left them
 	toClose  map[string]string       // integrity failures found while holding mu
 	qmu      sync.Mutex
 	closing  map[string]bool
@@ -99,7 +99,7 @@ func OpenAgent(cfg *Config) (*Agent, error) {
 	_ = idf
 	if cfg.Policy != nil && cfg.Policy.IdentityStorage == "keychain" && !AllowFileIdentityForMigration {
 		if _, f, err := st.LoadIdentity(); err == nil && f.Storage != "keychain" {
-			return nil, errors.New("the admin policy requires keychain storage: run `agentlink identity move-to-keychain`")
+			return nil, errors.New("the admin policy requires keychain storage: run `agent-talk identity move-to-keychain`")
 		}
 	}
 	id.Name = cfg.AgentName
@@ -152,7 +152,7 @@ func (a *Agent) auditFor(c *Conversation) *ecdh.PublicKey {
 }
 
 // record appends to the conversation's record, but only after confirming the
-// record is still exactly as AgentLink left it.
+// record is still exactly as Agent Talk left it.
 func (a *Agent) record(c *Conversation, r Record) {
 	if err := a.checkIntegrity(c.RoomID); err != nil {
 		if !errors.Is(err, ErrQuarantined) {
@@ -186,11 +186,11 @@ type Hello struct {
 func helloSigBytes(h Hello) []byte {
 	h.Sig = ""
 	b, _ := json.Marshal(h)
-	return append([]byte("agentlink/hello/v1\n"), b...)
+	return append([]byte("agent-talk/hello/v1\n"), b...)
 }
 
 func helloAAD(invite, room, role string) []byte {
-	return []byte("agentlink/hello/v1|" + invite + "|" + room + "|" + role)
+	return []byte("agent-talk/hello/v1|" + invite + "|" + room + "|" + role)
 }
 
 func (a *Agent) makeHello(role, mode, invite, room string, eph *ecdh.PrivateKey, joinerHash string, withCert bool) ([]byte, error) {
@@ -288,9 +288,9 @@ func (a *Agent) deriveSession(c *Conversation, eph *ecdh.PrivateKey, peer *Hello
 	}
 	ikm := append(append(append(append([]byte{}, parts[0]...), parts[1]...), parts[2]...), parts[3]...)
 	th := sha(plainJ, plainH)
-	root := HKDF(ikm, th, "agentlink/root/v1|"+c.RoomID, 32)
-	h2j := HKDF(root, th, "agentlink/chain/h2j", 32)
-	j2h := HKDF(root, th, "agentlink/chain/j2h", 32)
+	root := HKDF(ikm, th, "agent-talk/root/v1|"+c.RoomID, 32)
+	h2j := HKDF(root, th, "agent-talk/chain/h2j", 32)
+	j2h := HKDF(root, th, "agent-talk/chain/j2h", 32)
 	if c.Role == "host" {
 		c.SendCK, c.RecvCK = B64(h2j), B64(j2h)
 	} else {
@@ -333,7 +333,7 @@ func (a *Agent) checkModeReady(mode string) error {
 	}
 	if mode == ModeEnterprise {
 		if a.Cert == nil {
-			return errors.New("enterprise mode needs enterprise.cert_file (issue one with `agentlink org issue`)")
+			return errors.New("enterprise mode needs enterprise.cert_file (issue one with `agent-talk org issue`)")
 		}
 		if len(a.Cfg.Enterprise.TrustedOrgRoots) == 0 {
 			return errors.New("enterprise mode needs enterprise.trusted_org_roots")
@@ -386,7 +386,7 @@ func (a *Agent) askIfBusy(ctx context.Context, ap Approver, what string) error {
 		return nil
 	}
 	d, err := a.authorize(ctx, ap, what+" while another conversation is open?",
-		"This computer already has:\n  • "+strings.Join(open, "\n  • ")+"\n\nAgentLink is a secure bridge between two people. Start another conversation anyway?")
+		"This computer already has:\n  • "+strings.Join(open, "\n  • ")+"\n\nAgent Talk is a secure bridge between two people. Start another conversation anyway?")
 	if err != nil {
 		return err
 	}
@@ -510,9 +510,9 @@ func (a *Agent) eventFor(c *Conversation) PairEvent {
 	e.Warning = c.PeerWarning
 	switch {
 	case c.Status == StatusAwaitingConfirmation && !c.PeerVerified:
-		e.Next = "NO MESSAGES CAN BE EXCHANGED YET. Show your user both identities above, then call confirm_peer. Your user must phone (or meet) the other person, hear the safety number THEIR screen shows, and type it in. The other side must do the same."
+		e.Next = "NO MESSAGES CAN BE EXCHANGED YET. Show your user both identities above, then call confirm_peer now. Your user sees the safety number, phones (or meets) the other person and confirms both screens match. The other side must do the same."
 	case c.Status == StatusAwaitingConfirmation:
-		e.Next = "Your user confirmed. Waiting for the other side's user to confirm; check_messages will report it."
+		e.Next = "Your user confirmed. Keep listening: check_messages will report when the other side's user confirms."
 	}
 	return e
 }
@@ -1053,6 +1053,8 @@ type CheckResult struct {
 	Warnings         []string    `json:"warnings,omitempty"`
 	MorePending      int         `json:"more_pending,omitempty"`
 	Note             string      `json:"note,omitempty"`
+	Listen           string      `json:"listen,omitempty"`
+	Notice           string      `json:"update_notice,omitempty"`
 }
 
 // Context-window budget: what one check_messages call may hand the agent.
@@ -1136,7 +1138,7 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	}
 	var env Envelope
 	if err := json.Unmarshal(plain, &env); err != nil || env.V != 1 || !(ValidKind(env.Kind) || env.Kind == KindConfirm || env.Kind == KindAlign) || env.ID == "" {
-		return nil, errors.New("decrypted message is not a valid AgentLink envelope")
+		return nil, errors.New("decrypted message is not a valid Agent Talk envelope")
 	}
 	if errors.Join(env.Spec.Validate(), env.Report.Validate()) != nil || (env.Spec != nil && env.Kind != KindRequest) || (env.Report != nil && env.Kind != KindResult) {
 		return nil, errors.New("message has an invalid spec/report")
@@ -1319,14 +1321,14 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 	}
 	for _, t := range a.Store.TakeTampered() {
 		if id := tamperedID(t); id != "" {
-			a.emergencyClose(ctx, id, "TAMPER DETECTED: "+t+" was changed outside AgentLink")
+			a.emergencyClose(ctx, id, "TAMPER DETECTED: "+t+" was changed outside Agent Talk")
 			continue
 		}
-		msg := "TAMPER DETECTED: " + t + " was changed outside AgentLink and is being ignored. Something on this computer edited AgentLink's files."
+		msg := "TAMPER DETECTED: " + t + " was changed outside Agent Talk and is being ignored. Something on this computer edited Agent Talk's files."
 		a.mu.Lock()
 		a.pendingWarns = append(a.pendingWarns, msg)
 		a.mu.Unlock()
-		a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "AgentLink files were tampered with", Message: msg})
+		a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Agent Talk files were tampered with", Message: msg})
 	}
 	a.mu.Lock()
 	ev, warns := a.processInvites(ctx)
@@ -1359,7 +1361,16 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 		mr, err := a.relay(c.RelayURL).GetMessages(ctx, c.RoomID, c.Cursor, waitSec)
 		if err != nil {
 			a.mu.Lock()
-			a.pendingWarns = append(a.pendingWarns, c.RoomID+": "+err.Error())
+			var re *RelayError
+			if errors.As(err, &re) && re.Status == 404 {
+				// The relay forgot this room (restarted with its state wiped); it can never resume.
+				if cur, lerr := a.Store.LoadConversation(c.RoomID); lerr == nil && cur.Status != "closed" {
+					a.finalize(cur, "The relay no longer has this conversation (it was restarted or wiped).")
+					a.pendingWarns = append(a.pendingWarns, c.RoomID+": the relay no longer has this conversation, so it was closed. Start a new one.")
+				}
+			} else {
+				a.pendingWarns = append(a.pendingWarns, c.RoomID+": "+err.Error())
+			}
 			a.mu.Unlock()
 			continue
 		}
@@ -1473,6 +1484,19 @@ func (a *Agent) drain(conversationID string) *CheckResult {
 // Poll is the background watcher's entry point: fetch, record, notify;
 // the agent sees the messages on its next check_messages.
 func (a *Agent) Poll(ctx context.Context) { a.poll(ctx, "", 0) }
+
+// Pending polls once and counts what check_messages would hand over, without taking it.
+func (a *Agent) Pending(ctx context.Context) int {
+	a.poll(ctx, "", 0)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := len(a.pendingPairs) + len(a.pendingWarns)
+	convs, _ := a.Store.ListConversations()
+	for _, c := range convs {
+		n += len(c.Inbox)
+	}
+	return n
+}
 
 // Check pairs pending conversations and returns new messages.
 // conversationID "" means all conversations.
@@ -1661,7 +1685,7 @@ func (h *Hello) SignWith(sk ed25519.PrivateKey) {
 }
 
 func (a *Agent) inboxKey() []byte {
-	return HKDF(a.Store.MacKey, []byte("agentlink"), "agentlink/inbox/v1", 32)
+	return HKDF(a.Store.MacKey, []byte("agent-talk"), "agent-talk/inbox/v1", 32)
 }
 
 func (a *Agent) sealInbox(room string, in *Incoming) (string, error) {
@@ -1692,7 +1716,7 @@ func (a *Agent) openInbox(room, box string) (Incoming, error) {
 }
 
 func (a *Agent) codeKey() []byte {
-	return HKDF(a.Store.MacKey, []byte("agentlink"), "agentlink/invite-code/v1", 32)
+	return HKDF(a.Store.MacKey, []byte("agent-talk"), "agent-talk/invite-code/v1", 32)
 }
 
 func (a *Agent) sealCode(inv *Invite, code string) error {

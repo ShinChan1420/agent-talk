@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Config is loaded from $AGENTLINK_CONFIG or <data_dir>/config.json.
+// Config is loaded from $AGENT_TALK_CONFIG or <data_dir>/config.json.
 type Config struct {
 	AgentName string `json:"agent_name"`
 	DataDir   string `json:"data_dir"`
@@ -47,7 +47,7 @@ type ApprovalConfig struct {
 
 type EnterpriseConfig struct {
 	OrgID string `json:"org_id"`
-	// This agent's certificate issued by the org root (agentlink org issue).
+	// This agent's certificate issued by the org root (agent-talk org issue).
 	CertFile string `json:"cert_file"`
 	// Org root public keys whose certificates this agent accepts.
 	TrustedOrgRoots []string `json:"trusted_org_roots"`
@@ -69,7 +69,7 @@ func DefaultConfig() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
 		AgentName:        "agent",
-		DataDir:          filepath.Join(home, ".agentlink"),
+		DataDir:          filepath.Join(home, ".agent-talk"),
 		RelayURL:         "http://127.0.0.1:8787",
 		DefaultMode:      ModePersonal,
 		AllowedModes:     []string{ModePersonal, ModeEnterprise, ModePublic},
@@ -86,14 +86,14 @@ func DefaultConfig() *Config {
 }
 
 // LoadConfig reads the config file, filling defaults. Environment
-// variables override: AGENTLINK_NAME, AGENTLINK_DATA_DIR, AGENTLINK_RELAY.
+// variables override: AGENT_TALK_NAME, AGENT_TALK_DATA_DIR, AGENT_TALK_RELAY.
 func LoadConfig(path string) (*Config, error) {
 	cfg := DefaultConfig()
-	if d := os.Getenv("AGENTLINK_DATA_DIR"); d != "" {
+	if d := os.Getenv("AGENT_TALK_DATA_DIR"); d != "" {
 		cfg.DataDir = d
 	}
 	if path == "" {
-		path = os.Getenv("AGENTLINK_CONFIG")
+		path = os.Getenv("AGENT_TALK_CONFIG")
 	}
 	if path == "" {
 		path = filepath.Join(cfg.DataDir, "config.json")
@@ -105,13 +105,13 @@ func LoadConfig(path string) (*Config, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if v := os.Getenv("AGENTLINK_NAME"); v != "" {
+	if v := os.Getenv("AGENT_TALK_NAME"); v != "" {
 		cfg.AgentName = v
 	}
-	if v := os.Getenv("AGENTLINK_DATA_DIR"); v != "" {
+	if v := os.Getenv("AGENT_TALK_DATA_DIR"); v != "" {
 		cfg.DataDir = v
 	}
-	if v := os.Getenv("AGENTLINK_RELAY"); v != "" {
+	if v := os.Getenv("AGENT_TALK_RELAY"); v != "" {
 		cfg.RelayURL = v
 	}
 	if err := cfg.Validate(); err != nil {

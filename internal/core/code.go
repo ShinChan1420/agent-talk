@@ -66,7 +66,7 @@ func ParseInviteCode(s string) (*InviteCode, error) {
 	s = strings.ToUpper(strings.ReplaceAll(s, " ", ""))
 	parts := strings.SplitN(s, "-", 3)
 	if len(parts) != 3 || parts[0] != "AL1" {
-		return nil, errors.New("not an AgentLink v1 invite code")
+		return nil, errors.New("not an Agent Talk v1 invite code")
 	}
 	for m, l := range modeLetter {
 		if l == parts[1] {
@@ -91,11 +91,11 @@ func ParseInviteCode(s string) (*InviteCode, error) {
 // Keys derived from the invite secret. The relay only ever learns
 // JoinTokenHash, so it can gate joins without being able to join itself.
 func (c *InviteCode) PairKey() []byte {
-	return HKDF(c.Secret, c.InviteID, "agentlink/pair/v1", 32)
+	return HKDF(c.Secret, c.InviteID, "agent-talk/pair/v1", 32)
 }
 
 func (c *InviteCode) JoinToken() []byte {
-	return HKDF(c.Secret, c.InviteID, "agentlink/join-token/v1", 32)
+	return HKDF(c.Secret, c.InviteID, "agent-talk/join-token/v1", 32)
 }
 
 func JoinTokenHash(tok []byte) string {

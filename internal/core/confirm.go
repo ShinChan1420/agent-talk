@@ -67,8 +67,8 @@ func (a *Agent) identityCard(c *Conversation) string {
 	return b.String()
 }
 
-// ConfirmPeer asks the human to confirm the peer's identity by typing the
-// safety number the other person read out.
+// ConfirmPeer shows the human the safety number and asks whether it matches
+// the one on the other person's screen.
 func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID string) (*ConfirmResult, error) {
 	if err := a.guard(ctx, conversationID); err != nil {
 		return nil, err
@@ -95,20 +95,18 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 	card := a.identityCard(c)
 	a.mu.Unlock()
 
-	detail := card + "\nHOW TO CHECK: call or meet the person who runs the other agent, using a channel you ALREADY trust (not the agents, not a link the agents gave you). Ask them to read the safety number shown on THEIR screen. Type it below. Never type a number an agent gave you."
+	detail := "SAFETY NUMBER (both of you see a number here; they must be identical):\n\n    " + c.SafetyNumber + "\n\n" + card +
+		"\nHOW TO CHECK: call or meet the person who runs the other agent, using a channel you ALREADY trust (not the agents, not a link the agents gave you). Read your numbers to each other. Approve only if every digit matches; if anything differs, deny: you may NOT be talking to who you think."
 	a.notify(Event{Kind: EvApprovalNeeded, Urgent: true, Title: "Confirm " + c.PeerName + "'s identity", Message: "Call the other person and compare safety numbers.", ConversationID: c.RoomID})
 	if ap == nil {
 		return nil, ErrHumanOnly
 	}
-	typed, ok, err := ap.AskText(ctx, "Confirm "+c.PeerName+"'s identity", detail, "Safety number the other person read to you:")
+	same, _, err := ap.Ask(ctx, "Do the safety numbers match? ("+c.PeerName+")", detail)
 	if errors.Is(err, ErrNoApprover) {
 		return nil, ErrHumanOnly
 	}
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return &ConfirmResult{Status: StatusAwaitingConfirmation, Message: "The user cancelled. The conversation stays closed to messages until they confirm."}, nil
 	}
 
 	a.mu.Lock()
@@ -117,9 +115,9 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 	if err != nil {
 		return nil, err
 	}
-	if digits(typed) != digits(c.SafetyNumber) || len(digits(typed)) != len(digits(c.SafetyNumber)) {
+	if !same {
 		c.ConfirmFailures++
-		msg := fmt.Sprintf("SAFETY NUMBER MISMATCH (attempt %d of %d). The number your user typed does not match this conversation. Either a typo, or you are NOT talking to who you think (possible man-in-the-middle).", c.ConfirmFailures, maxConfirmFailures)
+		msg := fmt.Sprintf("SAFETY NUMBER MISMATCH (attempt %d of %d). Your user said the safety numbers do not match. You may NOT be talking to who you think (possible man-in-the-middle).", c.ConfirmFailures, maxConfirmFailures)
 		a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Safety number mismatch", Message: msg, ConversationID: c.RoomID})
 		a.record(c, Record{Event: "security", Note: msg})
 		if c.ConfirmFailures >= maxConfirmFailures {
@@ -142,7 +140,7 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 		ct = &Contact{Fingerprint: fp, SignPK: c.PeerSignPK, Name: c.PeerName, FirstSeen: time.Now().UTC().Format(time.RFC3339)}
 		contacts[fp] = ct
 	}
-	ct.Verified, ct.VerifiedAt, ct.VerifiedBy, ct.NameConflict = true, time.Now().UTC().Format(time.RFC3339), "human (typed safety number)", ""
+	ct.Verified, ct.VerifiedAt, ct.VerifiedBy, ct.NameConflict = true, time.Now().UTC().Format(time.RFC3339), "human (matching safety numbers)", ""
 	_ = a.Store.SaveContacts(contacts)
 	c.PeerVerified, c.PeerWarning = true, ""
 
@@ -209,7 +207,7 @@ func (a *Agent) receiveConfirm(c *Conversation, env *Envelope, m StoredMessage) 
 
 // CloseApproved closes a conversation after the human agrees.
 func (a *Agent) CloseApproved(ctx context.Context, ap Approver, id string) error {
-	d, err := a.authorize(ctx, ap, "Close this AgentLink conversation?", "Conversation "+id+" will be closed for both agents and its keys destroyed.")
+	d, err := a.authorize(ctx, ap, "Close this Agent Talk conversation?", "Conversation "+id+" will be closed for both agents and its keys destroyed.")
 	if err != nil {
 		return err
 	}

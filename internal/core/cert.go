@@ -27,7 +27,7 @@ func (c *OrgCert) signingBytes() []byte {
 	cp := *c
 	cp.Sig = ""
 	b, _ := json.Marshal(cp)
-	return append([]byte("agentlink/orgcert/v1\n"), b...)
+	return append([]byte("agent-talk/orgcert/v1\n"), b...)
 }
 
 type OrgRoot struct {

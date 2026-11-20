@@ -1,4 +1,4 @@
-// Package core implements AgentLink's identities, pairing protocol, message
+// Package core implements Agent Talk's identities, pairing protocol, message
 // encryption, supervision policy and local transcripts.
 //
 // Cryptography (all from the Go standard library and golang.org/x/crypto):
@@ -80,7 +80,7 @@ func NewIdentity(name string) (*Identity, error) {
 
 // Fingerprint is a stable, human-comparable identifier for a signing key.
 func Fingerprint(signPK []byte) string {
-	h := sha256.Sum256(append([]byte("agentlink/fp/v1"), signPK...))
+	h := sha256.Sum256(append([]byte("agent-talk/fp/v1"), signPK...))
 	return strings.ToUpper(hex.EncodeToString(h[:10]))
 }
 
@@ -104,7 +104,7 @@ func SafetyNumber(a, b []byte) string {
 		x, y = y, x
 	}
 	h := sha256.New()
-	h.Write([]byte("agentlink/safety/v1"))
+	h.Write([]byte("agent-talk/safety/v1"))
 	h.Write(x)
 	h.Write(y)
 	sum := h.Sum(nil)
@@ -202,7 +202,7 @@ func SealTo(recipient *ecdh.PublicKey, plaintext []byte) (string, error) {
 		return "", err
 	}
 	epk := eph.PublicKey().Bytes()
-	key := HKDF(shared, append(append([]byte{}, epk...), recipient.Bytes()...), "agentlink/audit/v1", 32)
+	key := HKDF(shared, append(append([]byte{}, epk...), recipient.Bytes()...), "agent-talk/audit/v1", 32)
 	nonce, ct, err := Seal(key, plaintext, epk)
 	if err != nil {
 		return "", err
@@ -229,6 +229,6 @@ func OpenSealed(sk *ecdh.PrivateKey, box string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := HKDF(shared, append(append([]byte{}, epk...), sk.PublicKey().Bytes()...), "agentlink/audit/v1", 32)
+	key := HKDF(shared, append(append([]byte{}, epk...), sk.PublicKey().Bytes()...), "agent-talk/audit/v1", 32)
 	return Open(key, nonce, ct, epk)
 }

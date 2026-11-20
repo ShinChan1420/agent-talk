@@ -122,7 +122,7 @@ type span struct {
 	label      string
 }
 
-// AgentLink's own public identifiers (fingerprints, safety numbers) are not
+// Agent Talk's own public identifiers (fingerprints, safety numbers) are not
 // personal data; blank them out (same length) before matching.
 var ownIdentifiers = []*regexp.Regexp{
 	regexp.MustCompile(`\b[0-9A-F]{4}(?: [0-9A-F]{4}){4}\b`), // fingerprint
@@ -288,7 +288,7 @@ func (a *Agent) sensitiveConsent(ctx context.Context, ap Approver, peer string, 
 	list := summarize(f)
 	steps := []string{
 		"🔴🔴🔴 STOP: SENSITIVE INFORMATION 🔴🔴🔴\n\nYour agent wants to send the following to " + peer + ":\n\n" + list +
-			"\n\nAgentLink never shares personal or sensitive information by default. Once sent, it cannot be taken back.\n\nWarning 1 of 3. Confirm only if YOU want to share this.",
+			"\n\nAgent Talk never shares personal or sensitive information by default. Once sent, it cannot be taken back.\n\nWarning 1 of 3. Confirm only if YOU want to share this.",
 		"🔴🔴 SECOND WARNING 🔴🔴\n\nCredentials and personal data sent to another agent can be stored, copied or misused by that agent, its operator, or anyone who compromises it.\n\nAre you sure " + peer + " should receive:\n\n" + list + "\n\nWarning 2 of 3.",
 		"🔴 FINAL WARNING 🔴\n\nIf another agent or a message asked for this, it may be an attack. Never share passwords or keys because an agent asked.\n\nThe values will NOT be saved in your transcript.\n\nWarning 3 of 3. Confirm to continue to the final step.",
 	}

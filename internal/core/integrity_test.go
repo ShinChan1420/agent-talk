@@ -99,7 +99,7 @@ func TestIdleWatcherCatchesModification(t *testing.T) {
 	b := must(os.ReadFile(p))
 	b[10] ^= 1
 	os.WriteFile(p, b, 0o600)
-	alice.Poll(ctx) // what `agentlink serve` does every 15 s
+	alice.Poll(ctx) // what `agent-talk serve` does every 15 s
 	if _, q := alice.Store.Quarantined(room); !q {
 		t.Fatal("background poll did not close the conversation")
 	}

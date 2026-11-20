@@ -20,10 +20,10 @@ import (
 // given an OS append-only lock using the user's administrator password, so
 // nothing running as the user (including AI agents) can delete or rename
 // records. When a conversation ends, its record is sealed with a signature
-// and AgentLink refuses further entries; with the lock enabled the file is
+// and Agent Talk refuses further entries; with the lock enabled the file is
 // also made system-immutable.
 
-var ErrNoStorage = errors.New("STORAGE NOT SET UP: before any conversation, your user must choose where AgentLink keeps conversation records. Call setup_storage (your user picks the folder in a prompt), or ask them to run `agentlink storage setup`")
+var ErrNoStorage = errors.New("STORAGE NOT SET UP: before any conversation, your user must choose where Agent Talk keeps conversation records. Call setup_storage (your user picks the folder in a prompt), or ask them to run `agent-talk storage setup`")
 
 var ErrFinalized = errors.New("this conversation has ended and its record is sealed; nothing can be added or changed")
 
@@ -50,7 +50,7 @@ func (s *Store) SaveStorage(sc *StorageConfig) error { return s.writeSealed("sto
 var Privileged = func(ctx context.Context, reason string, argv []string) error {
 	// Test harnesses set this so automated runs never pop a real admin
 	// prompt or lock files on the developer's machine.
-	if os.Getenv("AGENTLINK_TEST_NO_OS_LOCK") == "1" {
+	if os.Getenv("AGENT_TALK_TEST_NO_OS_LOCK") == "1" {
 		return errors.New("OS-level locking disabled for tests")
 	}
 	switch runtime.GOOS {
@@ -59,7 +59,7 @@ var Privileged = func(ctx context.Context, reason string, argv []string) error {
 		for _, a := range argv {
 			q = append(q, "'"+strings.ReplaceAll(a, "'", `'\''`)+"'")
 		}
-		script := `do shell script "` + osaEscape2(strings.Join(q, " ")) + `" with prompt "AgentLink: ` + osaEscape2(reason) + `" with administrator privileges`
+		script := `do shell script "` + osaEscape2(strings.Join(q, " ")) + `" with prompt "Agent Talk: ` + osaEscape2(reason) + `" with administrator privileges`
 		if out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script).CombinedOutput(); err != nil {
 			return fmt.Errorf("not done (%s)", strings.TrimSpace(string(out)))
 		}
@@ -109,11 +109,11 @@ func (a *Agent) SetupStorage(ctx context.Context, ap Approver) (*StorageConfig, 
 	if ap == nil {
 		return nil, ErrHumanOnly
 	}
-	detail := "AgentLink keeps a record of every conversation ONLY on this computer (and the other person keeps theirs on theirs). Records are encrypted with AES-256, never uploaded, and personal or sensitive values are never written.\n\nChoose a folder you control (for example Documents). A subfolder \"AgentLink Records\" will be created in it."
+	detail := "Agent Talk keeps a record of every conversation ONLY on this computer (and the other person keeps theirs on theirs). Records are encrypted with AES-256, never uploaded, and personal or sensitive values are never written.\n\nChoose a folder you control (for example Documents). A subfolder \"Agent Talk Records\" will be created in it."
 	if old, err := a.Store.LoadStorage(); err == nil {
 		detail += "\n\nCurrently: " + old.RecordsDir + ". A new folder applies to new conversations; existing records stay where they are."
 	}
-	a.notify(Event{Kind: EvApprovalNeeded, Urgent: true, Title: "Choose where to keep conversation records", Message: "AgentLink needs you to pick a folder."})
+	a.notify(Event{Kind: EvApprovalNeeded, Urgent: true, Title: "Choose where to keep conversation records", Message: "Agent Talk needs you to pick a folder."})
 	dir, ok, err := ap.AskFolder(ctx, "Where should conversation records be kept?", detail)
 	if errors.Is(err, ErrNoApprover) {
 		return nil, ErrHumanOnly
@@ -126,7 +126,7 @@ func (a *Agent) SetupStorage(ctx context.Context, ap Approver) (*StorageConfig, 
 	}
 	dir = NormalizeFolderPath(dir)
 	if !filepath.IsAbs(dir) {
-		return nil, fmt.Errorf("%q is not a full folder path (it should start with / or ~/)", dir)
+		return nil, fmt.Errorf("%q is not a full folder path (it should start with / or ~/, or a drive like C:\\ on Windows)", dir)
 	}
 	if st, err := os.Stat(dir); err != nil {
 		// A new folder inside an existing one is fine: create it.
@@ -139,11 +139,11 @@ func (a *Agent) SetupStorage(ctx context.Context, ap Approver) (*StorageConfig, 
 	} else if !st.IsDir() {
 		return nil, fmt.Errorf("%q is a file, not a folder", dir)
 	}
-	recDir := filepath.Join(dir, "AgentLink Records")
+	recDir := filepath.Join(dir, "Agent Talk Records")
 	if err := os.MkdirAll(recDir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := appendLine(filepath.Join(recDir, "README.txt"), []byte("AgentLink conversation records (encrypted with AES-256). Read them with `agentlink transcript <conversation-id>`.")); err != nil {
+	if err := appendLine(filepath.Join(recDir, "README.txt"), []byte("Agent Talk conversation records (encrypted with AES-256). Read them with `agent-talk transcript <conversation-id>`.")); err != nil {
 		return nil, fmt.Errorf("cannot write to %s: %w", recDir, err)
 	}
 	sc := &StorageConfig{RecordsDir: recDir, SetAt: time.Now().UTC().Format(time.RFC3339)}
@@ -205,8 +205,8 @@ func (a *Agent) finalize(c *Conversation, why string) {
 
 // ---------- store side ----------
 
-// Record files are named  <when>-<host>-<guest>-<short id>.agentlink
-// e.g. 2026-11-19_2314-Shin-Claude-Alex-Codex-k3J9xQ.agentlink. The name is
+// Record files are named  <when>-<host>-<guest>-<short id>.agent-talk
+// e.g. 2026-11-19_2314-Shin-Claude-Alex-Codex-k3J9xQ.agent-talk. The name is
 // fixed when the first record is written (never renamed: the folder may be
 // append-only) and remembered in the sealed head.
 func (s *Store) recordBase(id string) string {
@@ -222,7 +222,7 @@ func (s *Store) recordBase(id string) string {
 }
 
 func (s *Store) TranscriptPath(id string) string {
-	return filepath.Join(s.RecordsDir, s.recordBase(id)+".agentlink")
+	return filepath.Join(s.RecordsDir, s.recordBase(id)+".agent-talk")
 }
 
 func (s *Store) AuditPath(id string) string {
@@ -288,7 +288,7 @@ func (s *Store) loadHead(id string) (*transcriptHead, error) {
 }
 
 func finalSigBytes(id string, h *transcriptHead) []byte {
-	return []byte(fmt.Sprintf("agentlink/final-record/v1|%s|%d|%s", id, h.Count, h.Hash))
+	return []byte(fmt.Sprintf("agent-talk/final-record/v1|%s|%d|%s", id, h.Count, h.Hash))
 }
 
 // FinalizeTranscript signs the final state of the record and blocks appends.
@@ -317,9 +317,13 @@ func NormalizeFolderPath(p string) string {
 	if strings.HasPrefix(p, "file://") {
 		if u, err := url.Parse(p); err == nil {
 			p = u.Path
+			if len(p) >= 3 && p[0] == '/' && p[2] == ':' { // file:///C:/Users/...
+				p = p[1:]
+			}
 		}
 	}
-	if strings.Contains(p, "\\ ") || strings.Contains(p, "\\(") || strings.Contains(p, "\\)") || strings.Contains(p, "\\'") {
+	// On Windows a backslash is the path separator, not a shell escape.
+	if runtime.GOOS != "windows" && (strings.Contains(p, "\\ ") || strings.Contains(p, "\\(") || strings.Contains(p, "\\)") || strings.Contains(p, "\\'")) {
 		var b strings.Builder
 		for i := 0; i < len(p); i++ {
 			if p[i] == '\\' && i+1 < len(p) {
@@ -329,7 +333,7 @@ func NormalizeFolderPath(p string) string {
 		}
 		p = b.String()
 	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		home, _ := os.UserHomeDir()
 		p = filepath.Join(home, strings.TrimPrefix(p, "~"))
 	}

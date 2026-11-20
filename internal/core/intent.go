@@ -96,7 +96,7 @@ func ClassifyIntent(text string) Intent {
 		in.Question = "Do you want to START a new conversation (you get a one-time code to give the other person) or JOIN one (someone gave you a code)?"
 	default:
 		in.Action = IntentUnclear
-		in.Question = "This doesn't look like a request to start or join an AgentLink conversation. Did you mean to start one, or join one with a code?"
+		in.Question = "This doesn't look like a request to start or join an Agent Talk conversation. Did you mean to start one, or join one with a code?"
 	}
 	return in
 }

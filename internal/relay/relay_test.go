@@ -98,7 +98,7 @@ func TestRelayAuthentication(t *testing.T) {
 			r.Header.Set("Authorization", strings.Replace(r.Header.Get("Authorization"), "ts=", "ts=1", 1))
 		}, 401},
 		"path changed":       {host, func(r *http.Request) { r.URL.RawQuery = "after=5" }, 401},
-		"garbage header":     {host, func(r *http.Request) { r.Header.Set("Authorization", "AgentLink key=x,ts=y,sig=z") }, 401},
+		"garbage header":     {host, func(r *http.Request) { r.Header.Set("Authorization", "Agent Talk key=x,ts=y,sig=z") }, 401},
 		"non-member key":     {key(), nil, 404},
 		"other method reuse": {host, func(r *http.Request) { r.Method = "DELETE" }, 401},
 	}

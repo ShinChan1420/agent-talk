@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestRecordsFolderIsChosenByTheHuman(t *testing.T) {
 	}
 	chosen := t.TempDir()
 	sc := must(a.SetupStorage(ctx, &yesApprover{folder: chosen}))
-	if sc.RecordsDir != filepath.Join(chosen, "AgentLink Records") || !sc.Locked {
+	if sc.RecordsDir != filepath.Join(chosen, "Agent Talk Records") || !sc.Locked {
 		t.Fatalf("storage: %+v", sc)
 	}
 	locked := false
@@ -49,7 +50,7 @@ func TestRecordsFolderIsChosenByTheHuman(t *testing.T) {
 
 	// An agent editing storage.json to redirect records is detected: fail closed.
 	p := filepath.Join(cfg.DataDir, "storage.json")
-	if strings.Contains(string(must(os.ReadFile(p))), "AgentLink Records") {
+	if strings.Contains(string(must(os.ReadFile(p))), "Agent Talk Records") {
 		t.Fatal("storage location stored readable")
 	}
 	flipState(t, p)
@@ -95,7 +96,7 @@ func TestRecordsAreLocalEncryptedAndSealedAtTheEnd(t *testing.T) {
 	// Another agent's records key can't read Alice's records.
 	eve := e.agent("eve")
 	stolen := must(os.ReadFile(alice.Store.TranscriptPath(room)))
-	os.WriteFile(filepath.Join(eve.Store.RecordsDir, room+".agentlink"), stolen, 0o600)
+	os.WriteFile(filepath.Join(eve.Store.RecordsDir, room+".agent-talk"), stolen, 0o600)
 	if _, err := eve.Store.ReadTranscript(room); err == nil {
 		t.Fatal("another key decrypted the records")
 	}
@@ -150,6 +151,9 @@ func TestRecordsAreLocalEncryptedAndSealedAtTheEnd(t *testing.T) {
 }
 
 func TestFilePermissionsArePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix mode bits; files inherit the user profile's private ACL and are encrypted")
+	}
 	e := newEnv(t)
 	alice, bob := e.agent("alice"), e.agent("bob")
 	room, _ := pair(t, alice, bob, core.ModePersonal)
@@ -242,6 +246,17 @@ func TestFolderPathsAsMacUsersPasteThem(t *testing.T) {
 		`~/Documents`:    filepath.Join(home, "Documents"),
 		`'~/My Records'`: filepath.Join(home, "My Records"),
 	}
+	if runtime.GOOS == "windows" {
+		cases = map[string]string{
+			`"C:\Users\shin\Agent Conversation"`:          `C:\Users\shin\Agent Conversation`,
+			`  C:\Users\shin\Old (2024)\ `:                `C:\Users\shin\Old (2024)`,
+			`C:/Users/shin/Agent Conversation/`:           `C:\Users\shin\Agent Conversation`,
+			`file:///C:/Users/shin/Agent%20Conversation/`: `C:\Users\shin\Agent Conversation`,
+			`\\server\share\Records`:                      `\\server\share\Records`,
+			`~\Documents`:                                 filepath.Join(home, "Documents"),
+			`'~/My Records'`:                              filepath.Join(home, "My Records"),
+		}
+	}
 	for in, want := range cases {
 		if got := core.NormalizeFolderPath(in); got != want {
 			t.Errorf("%s -> %q, want %q", in, got, want)
@@ -254,7 +269,7 @@ func TestFolderPathsAsMacUsersPasteThem(t *testing.T) {
 	a := must(core.OpenAgent(cfg))
 	parent := t.TempDir()
 	sc := must(a.SetupStorage(ctx, &yesApprover{folder: "'" + filepath.Join(parent, "Agent Conversation") + "'"}))
-	if sc.RecordsDir != filepath.Join(parent, "Agent Conversation", "AgentLink Records") {
+	if sc.RecordsDir != filepath.Join(parent, "Agent Conversation", "Agent Talk Records") {
 		t.Fatalf("got %s", sc.RecordsDir)
 	}
 }
@@ -264,7 +279,7 @@ func TestRecordFileNamesAreWhenHostGuestID(t *testing.T) {
 	host, guest := e.agent("Shin-Claude"), e.agent("Alex Codex")
 	room, _ := pair(t, host, guest, core.ModePersonal)
 	hp, gp := filepath.Base(host.Store.TranscriptPath(room)), filepath.Base(guest.Store.TranscriptPath(room))
-	re := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{4}-Shin-Claude-Alex-Codex-` + regexp.QuoteMeta(room[:6]) + `\.agentlink$`)
+	re := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{4}-Shin-Claude-Alex-Codex-` + regexp.QuoteMeta(room[:6]) + `\.agent-talk$`)
 	if !re.MatchString(hp) || hp != gp {
 		t.Fatalf("host %q / guest %q", hp, gp)
 	}

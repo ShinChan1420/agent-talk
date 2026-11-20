@@ -12,7 +12,7 @@ import (
 
 // Integrity rule (hard-coded): before every action, and on every poll, the
 // conversation's sealed state file and its encrypted record are checked. If
-// ANYTHING was modified outside AgentLink, or a message arrives tampered,
+// ANYTHING was modified outside Agent Talk, or a message arrives tampered,
 // forged, replayed or out of protocol, the conversation is closed at once on
 // both sides, quarantined forever, and the human is alerted.
 
@@ -57,7 +57,7 @@ type verifiedStat struct {
 }
 
 // checkIntegrity verifies one conversation. The full transcript check is
-// skipped when the file is byte-for-byte where AgentLink last left it.
+// skipped when the file is byte-for-byte where Agent Talk last left it.
 func (a *Agent) checkIntegrity(id string) error {
 	// Never look at a record while this process is appending to it.
 	a.Store.amu.Lock()
@@ -209,5 +209,5 @@ func (a *Agent) warnTamper(id, reason string) {
 	a.pendingWarns = append(a.pendingWarns, TamperWarning+" (conversation "+id+"; closed immediately; detail: "+Redact(reason)+")")
 	a.mu.Unlock()
 	a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "⚠️ Someone is trying to modify the conversation", Message: TamperWarning, ConversationID: id})
-	Alert("AgentLink security warning", TamperWarning+"\n\nConversation: "+id)
+	Alert("Agent Talk security warning", TamperWarning+"\n\nConversation: "+id)
 }

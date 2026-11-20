@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/ShinChan1420/agent-talk/internal/core"
 	"github.com/ShinChan1420/agent-talk/internal/mcpserver"
 	"github.com/ShinChan1420/agent-talk/internal/relay"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type client struct {
@@ -25,7 +25,7 @@ type client struct {
 	approve  bool
 	sn       string
 	folder   string
-	shown    string // code AgentLink showed this human
+	shown    string // code Agent Talk showed this human
 	joinWith string // code this human pastes when joining
 }
 
@@ -50,36 +50,7 @@ func newClientStorage(t *testing.T, relayURL, name string, elicitation, storage 
 	}
 	opts := &mcp.ClientOptions{}
 	if elicitation {
-		// Plays the human answering the client's prompt UI.
-		opts.ElicitationHandler = func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-			c.prompts = append(c.prompts, req.Params.Message)
-			schema, _ := json.Marshal(req.Params.RequestedSchema)
-			switch {
-			case strings.Contains(req.Params.Message, "Your one-time invite code"):
-				c.shown = codeRe.FindString(req.Params.Message)
-				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
-			case strings.Contains(string(schema), `"choice"`):
-				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"choice": "Cancel"}}, nil
-			case strings.Contains(req.Params.Message, "Paste the one-time code"):
-				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": c.joinWith}}, nil
-			case strings.Contains(string(schema), `"answer"`):
-				ans := c.sn
-				if strings.Contains(req.Params.Message, "type exactly") {
-					ans = core.AcceptPhrase
-				}
-				if strings.Contains(req.Params.Message, "records be kept") {
-					ans = c.folder
-				}
-				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": ans}}, nil
-			case strings.Contains(string(schema), `"confirm"`):
-				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": "confirm"}}, nil
-			}
-			d := "deny"
-			if c.approve {
-				d = "approve"
-			}
-			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": d}}, nil
-		}
+		opts.ElicitationHandler = c.elicit
 	}
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
@@ -93,6 +64,43 @@ func newClientStorage(t *testing.T, relayURL, name string, elicitation, storage 
 	t.Cleanup(func() { cs.Close() })
 	c.cs = cs
 	return c
+}
+
+// elicit plays the human answering the client's prompt UI.
+func (c *client) elicit(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	c.prompts = append(c.prompts, req.Params.Message)
+	schema, _ := json.Marshal(req.Params.RequestedSchema)
+	switch {
+	case strings.Contains(req.Params.Message, "safety numbers match"):
+		d := "deny"
+		if c.sn != "" && strings.Contains(req.Params.Message, c.sn) {
+			d = "approve"
+		}
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": d}}, nil
+	case strings.Contains(req.Params.Message, "Your one-time invite code"):
+		c.shown = codeRe.FindString(req.Params.Message)
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
+	case strings.Contains(string(schema), `"choice"`):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"choice": "Cancel"}}, nil
+	case strings.Contains(req.Params.Message, "Paste the one-time code"):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": c.joinWith}}, nil
+	case strings.Contains(string(schema), `"answer"`):
+		ans := c.sn
+		if strings.Contains(req.Params.Message, "type exactly") {
+			ans = core.AcceptPhrase
+		}
+		if strings.Contains(req.Params.Message, "records be kept") {
+			ans = c.folder
+		}
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": ans}}, nil
+	case strings.Contains(string(schema), `"confirm"`):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": "confirm"}}, nil
+	}
+	d := "deny"
+	if c.approve {
+		d = "approve"
+	}
+	return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": d}}, nil
 }
 
 func (c *client) call(name string, args map[string]any) (string, bool) {
@@ -122,8 +130,13 @@ func (d desktopHuman) AskFolder(context.Context, string, string) (string, bool, 
 	return d.folder, d.folder != "", nil
 }
 
-func (desktopHuman) Ask(context.Context, string, string) (bool, string, error) { return true, "", nil }
-func (desktopHuman) AskDanger(context.Context, string, string) (bool, error)   { return true, nil }
+func (d desktopHuman) Ask(_ context.Context, title, detail string) (bool, string, error) {
+	if strings.Contains(title, "safety numbers match") {
+		return d.sn != "" && strings.Contains(detail, d.sn), "", nil
+	}
+	return true, "", nil
+}
+func (desktopHuman) AskDanger(context.Context, string, string) (bool, error) { return true, nil }
 func (d desktopHuman) AskText(_ context.Context, _, detail, label string) (string, bool, error) {
 	if strings.Contains(label, "Safety number") {
 		return d.sn, true, nil
@@ -182,7 +195,7 @@ func TestMCPFlow(t *testing.T) {
 	if out, isErr := fresh.call("create_invite", map[string]any{}); !isErr || !strings.Contains(out, "STORAGE NOT SET UP") {
 		t.Fatalf("invite without storage: %s", out)
 	}
-	if out := fresh.mustCall("setup_storage", map[string]any{}); !strings.Contains(out, "AgentLink Records") {
+	if out := fresh.mustCall("setup_storage", map[string]any{}); !strings.Contains(out, "Agent Talk Records") {
 		t.Fatalf("setup_storage: %s", out)
 	}
 	fresh.mustCall("create_invite", map[string]any{})
@@ -220,7 +233,7 @@ func TestMCPFlow(t *testing.T) {
 		t.Fatalf("sent before confirmation: %s", out)
 	}
 	// No prompts, no desktop: the agent is told to send the human to the terminal.
-	if out, isErr := joiner.call("confirm_peer", map[string]any{"conversation_id": room}); !isErr || !strings.Contains(out, "agentlink confirm") {
+	if out, isErr := joiner.call("confirm_peer", map[string]any{"conversation_id": room}); !isErr || !strings.Contains(out, "agent-talk confirm") {
 		t.Fatalf("joiner should be blocked: %s", out)
 	}
 	if out := host.mustCall("confirm_peer", map[string]any{"conversation_id": room}); !strings.Contains(out, `"your_human_confirmed": true`) {
@@ -230,7 +243,7 @@ func TestMCPFlow(t *testing.T) {
 	if !strings.Contains(confirmPrompt, "THE OTHER AGENT") || !strings.Contains(confirmPrompt, "YOU (this agent)") {
 		t.Fatalf("confirmation prompt lacks identity cards: %s", confirmPrompt)
 	}
-	// The joiner's human runs `agentlink confirm` (desktop dialog).
+	// The joiner's human runs `agent-talk confirm` (desktop dialog).
 	must(joiner.agent.ConfirmPeer(context.Background(), desktopHuman{sn: host.sn}, room))
 	joiner.mustCall("check_messages", map[string]any{"conversation_id": room})
 	host.mustCall("check_messages", map[string]any{"conversation_id": room})
