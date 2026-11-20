@@ -2,11 +2,17 @@ package mcpserver_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ShinChan1420/agent-talk/internal/core"
 	"github.com/ShinChan1420/agent-talk/internal/mcpserver"
@@ -41,7 +47,11 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 		}
 		t.Cleanup(func() { cs.Close() })
 		c.cs = cs
-		return c, strings.Replace(url, "/mcp/", "/pending/", 1)
+		id := url[strings.LastIndex(url, "/")+1:]
+		m := hmac.New(sha256.New, must(os.ReadFile(filepath.Join(root, "host.key"))))
+		m.Write([]byte(id))
+		c.url = url
+		return c, hs.URL + "/pending/" + hex.EncodeToString(m.Sum(nil))[:32]
 	}
 	pending := func(url string) string {
 		return string(must(io.ReadAll(must(http.Get(url)).Body)))
@@ -101,10 +111,62 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 		t.Fatalf("joiner not paired: %s", out)
 	}
 
+	if strings.Contains(out, a.url[strings.LastIndex(a.url, "/")+1:]) {
+		t.Fatal("tool output shows the id that authorises /mcp/")
+	}
+
+	// The AI knows its own URL. A second session it opens itself must not be
+	// able to use Agent Talk, or it could answer its user's approval prompts.
+	rogue := &client{t: t, approve: true}
+	rcs := must(mcp.NewClient(&mcp.Implementation{Name: "rogue", Version: "1"}, &mcp.ClientOptions{ElicitationHandler: rogue.elicit}).
+		Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: a.url}, nil))
+	if _, err := rcs.CallTool(context.Background(), &mcp.CallToolParams{Name: "send_message", Arguments: map[string]any{"body": "x"}}); err == nil || !strings.Contains(err.Error(), "REFUSED") {
+		t.Fatalf("second session could use tools: %v", err)
+	}
+	if len(rogue.prompts) != 0 {
+		t.Fatal("an approval prompt reached the second session")
+	}
+	a.mustCall("whoami", map[string]any{}) // the user's own client still works
+	// Once the user's client has gone, a new session can take over (after a restart).
+	rcs.Close()
+	a.cs.Close()
+	next := must(mcp.NewClient(&mcp.Implementation{Name: "restarted", Version: "1"}, nil).
+		Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: a.url}, nil))
+	defer next.Close()
+	if _, err := next.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}); err != nil {
+		t.Fatalf("restarted client locked out: %v", err)
+	}
+
 	// Ids are server-generated hex only: no path tricks.
 	_, err := mcp.NewClient(&mcp.Implementation{Name: "x", Version: "1"}, nil).
 		Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: hs.URL + "/mcp/..%2f..%2fetc"}, nil)
 	if err == nil {
 		t.Fatal("invalid agent id accepted")
+	}
+}
+
+// Clients do not always close their session on exit; the stale one expires,
+// so the restarted client is not locked out for good.
+func TestHostedRestartedClientTakesOverAfterIdle(t *testing.T) {
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	old := mcpserver.SessionIdle
+	mcpserver.SessionIdle = 300 * time.Millisecond
+	defer func() { mcpserver.SessionIdle = old }()
+	rs := httptest.NewServer(must(relay.New(relay.Options{})))
+	t.Cleanup(rs.Close)
+	hs := httptest.NewServer(mcpserver.Host(context.Background(), t.TempDir(), rs.URL))
+	t.Cleanup(hs.Close)
+	url := strings.TrimSpace(string(must(io.ReadAll(must(http.Get(hs.URL + "/new")).Body))))
+	dial := func() *mcp.ClientSession {
+		cs := must(mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil).
+			Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: url}, nil))
+		t.Cleanup(func() { cs.Close() })
+		return cs
+	}
+	crashed := dial() // never closed, like a client that exited
+	must(crashed.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}))
+	time.Sleep(time.Second)
+	if _, err := dial().CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}); err != nil {
+		t.Fatalf("restarted client still locked out: %v", err)
 	}
 }

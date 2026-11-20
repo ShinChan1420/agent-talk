@@ -26,6 +26,7 @@ type client struct {
 	sn       string
 	folder   string
 	shown    string // code Agent Talk showed this human
+	url      string // hosted connection URL
 	joinWith string // code this human pastes when joining
 }
 

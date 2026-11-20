@@ -296,7 +296,24 @@ func listenCue(pendingURL string) string {
 }
 
 func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "agent-talk", Version: Version}, &mcp.ServerOptions{Instructions: instructions})
+	opts := &mcp.ServerOptions{Instructions: instructions}
+	var s *mcp.Server
+	var pin *primary
+	if pendingURL != "" {
+		pin = &primary{}
+		opts.InitializedHandler = func(_ context.Context, req *mcp.InitializedRequest) { pin.claim(s, req.Session) }
+	}
+	s = mcp.NewServer(&mcp.Implementation{Name: "agent-talk", Version: Version}, opts)
+	if pin != nil {
+		s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if ss, _ := req.GetSession().(*mcp.ServerSession); method == "tools/call" && !pin.is(s, ss) {
+					return nil, errors.New("REFUSED: another session is already this agent's client, and only that session can use Agent Talk (so nothing else can answer your user's approval prompts). If this is your user's own client after a restart, its old session expires after 5 idle minutes: try again then.")
+				}
+				return next(ctx, method, req)
+			}
+		})
+	}
 	listen := listenCue(pendingURL)
 
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Description: "Show THIS agent's identity (name, fingerprint, organisation) and the security settings in force.",
