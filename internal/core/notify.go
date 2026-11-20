@@ -42,12 +42,12 @@ type NotifyConfig struct {
 	NormalSound string `json:"normal_sound"` // macOS sound name, e.g. "Glass"
 	UrgentSound string `json:"urgent_sound"` // e.g. "Sosumi"
 	// Optional shell command run for every event (Slack webhook, ntfy, phone
-	// push…). Gets AGENTLINK_EVENT, AGENTLINK_TITLE, AGENTLINK_MESSAGE,
-	// AGENTLINK_URGENT, AGENTLINK_CONVERSATION, AGENTLINK_MESSAGE_ID.
+	// push…). Gets AGENT_TALK_EVENT, AGENT_TALK_TITLE, AGENT_TALK_MESSAGE,
+	// AGENT_TALK_URGENT, AGENT_TALK_CONVERSATION, AGENT_TALK_MESSAGE_ID.
 	Command string `json:"command"`
 	// Which events to announce. Empty = all except "note".
 	Events []string `json:"events"`
-	// While `agentlink serve` runs, poll the relay in the background this
+	// While `agent-talk serve` runs, poll the relay in the background this
 	// often, so the human hears about requests even when the agent is idle.
 	// 0 disables background polling.
 	WatchIntervalSeconds int `json:"watch_interval_seconds"`
@@ -104,9 +104,9 @@ func (n *SystemNotifier) Notify(ev Event) {
 func (n *SystemNotifier) deliver(ev Event) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	title := "AgentLink"
+	title := "Agent Talk"
 	if ev.Urgent {
-		title = "AgentLink: action needed"
+		title = "Agent Talk: action needed"
 	}
 	sound := n.Cfg.NormalSound
 	if ev.Urgent {
@@ -133,7 +133,7 @@ func (n *SystemNotifier) deliver(ev Event) {
 			if ev.Urgent {
 				urg = "critical"
 			}
-			_ = exec.CommandContext(ctx, "notify-send", "-a", "AgentLink", "-u", urg, title+": "+ev.Title, msg).Run()
+			_ = exec.CommandContext(ctx, "notify-send", "-a", "Agent Talk", "-u", urg, title+": "+ev.Title, msg).Run()
 		}
 		if n.Cfg.Sound {
 			name := "message"
@@ -180,8 +180,8 @@ func run(ctx context.Context, command string, ev Event) {
 	}
 	// Event text goes through environment variables only, never into the
 	// command line, so peer-controlled text cannot inject shell commands.
-	cmd.Env = append(os.Environ(), "AGENTLINK_EVENT="+ev.Kind, "AGENTLINK_TITLE="+ev.Title, "AGENTLINK_MESSAGE="+ev.Message,
-		"AGENTLINK_URGENT="+urgent, "AGENTLINK_CONVERSATION="+ev.ConversationID, "AGENTLINK_MESSAGE_ID="+ev.MessageID)
+	cmd.Env = append(os.Environ(), "AGENT_TALK_EVENT="+ev.Kind, "AGENT_TALK_TITLE="+ev.Title, "AGENT_TALK_MESSAGE="+ev.Message,
+		"AGENT_TALK_URGENT="+urgent, "AGENT_TALK_CONVERSATION="+ev.ConversationID, "AGENT_TALK_MESSAGE_ID="+ev.MessageID)
 	_ = cmd.Run()
 }
 

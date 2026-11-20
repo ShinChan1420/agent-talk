@@ -1,6 +1,6 @@
 {
   "agent_name": "shin-laptop-agent",
-  "data_dir": "/Users/shin/.agentlink",
+  "data_dir": "/Users/shin/.agent-talk",
   "relay_url": "https://relay.example.com",
   "default_mode": "personal",
   "allowed_modes": [
@@ -17,11 +17,11 @@
   },
   "enterprise": {
     "org_id": "acme",
-    "cert_file": "/Users/shin/.agentlink/cert.json",
+    "cert_file": "/Users/shin/.agent-talk/cert.json",
     "trusted_org_roots": [
-      "<org root public key from `agentlink org init`>"
+      "<org root public key from `agent-talk org init`>"
     ],
-    "audit_public_key": "<audit public key from `agentlink audit keygen`>",
+    "audit_public_key": "<audit public key from `agent-talk audit keygen`>",
     "require_audit": true
   },
   "public": {

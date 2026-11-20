@@ -57,7 +57,7 @@ func (s *Store) TakeTampered() []string {
 	return t
 }
 
-var ErrTampered = errors.New("TAMPER DETECTED: a state file was changed outside AgentLink")
+var ErrTampered = errors.New("TAMPER DETECTED: a state file was changed outside Agent Talk")
 
 // State files are ENCRYPTED with AES-256-GCM (not just sealed): the bridge
 // keeps nothing readable on disk. The GCM tag also detects any edit.
@@ -68,7 +68,7 @@ type sealedFile struct {
 }
 
 func (s *Store) stateKey() []byte {
-	return HKDF(s.MacKey, []byte("agentlink"), "agentlink/state-aes256/v1", 32)
+	return HKDF(s.MacKey, []byte("agent-talk"), "agent-talk/state-aes256/v1", 32)
 }
 
 func (s *Store) writeSealed(name string, v any) error {
@@ -79,7 +79,7 @@ func (s *Store) writeSealed(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	nonce, ct, err := Seal(s.stateKey(), data, []byte("agentlink/state/v2|"+name))
+	nonce, ct, err := Seal(s.stateKey(), data, []byte("agent-talk/state/v2|"+name))
 	if err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func (s *Store) readSealed(name string, v any) error {
 		s.noteTamper(name)
 		return fmt.Errorf("%w: %s", ErrTampered, name)
 	}
-	pt, err := Open(s.stateKey(), nonce, ct, []byte("agentlink/state/v2|"+name))
+	pt, err := Open(s.stateKey(), nonce, ct, []byte("agent-talk/state/v2|"+name))
 	if err != nil {
 		s.noteTamper(name)
 		return fmt.Errorf("%w: %s", ErrTampered, name)
@@ -469,10 +469,10 @@ type encLine struct {
 }
 
 func (s *Store) recordsKey() []byte {
-	return HKDF(s.MacKey, []byte("agentlink"), "agentlink/records-aes256/v1", 32)
+	return HKDF(s.MacKey, []byte("agent-talk"), "agent-talk/records-aes256/v1", 32)
 }
 
-func recAAD(id string, i int) []byte { return []byte(fmt.Sprintf("agentlink/record/v1|%s|%d", id, i)) }
+func recAAD(id string, i int) []byte { return []byte(fmt.Sprintf("agent-talk/record/v1|%s|%d", id, i)) }
 
 func (s *Store) ReadTranscript(id string) ([]Record, error) {
 	if err := safeID(id); err != nil {

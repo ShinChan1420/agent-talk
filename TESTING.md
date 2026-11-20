@@ -1,10 +1,10 @@
-# AgentLink test report
+# Agent Talk test report
 
 Run on 2026-11-19, on a 2-vCPU Linux sandbox with Go 1.24. Every test also passes under `go test -race`.
 
 ```bash
 go test -race ./...                                     # all functional + security tests
-AGENTLINK_LOAD=1 go test -run 'TestLoad$|TestLongConversation' -v ./internal/core
+AGENT_TALK_LOAD=1 go test -run 'TestLoad$|TestLongConversation' -v ./internal/core
 go test -run '^$' -bench . -benchmem ./internal/core    # micro-benchmarks
 go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuzzer at a time
 ```
@@ -18,7 +18,7 @@ go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuz
 
 | Test | What it proves |
 |---|---|
-| `TestRealProcesses` | **Real binaries:** a real relay process over HTTP, plus two `agentlink serve` processes over stdio driven by MCP clients. The full flow runs end to end: storage setup → one-time code → join → both humans confirm → request with acceptance criteria → human approval → result evaluated `meets_all_criteria` → sensitive-info consent → close → both records sealed and verified by the CLI → the relay holds nothing. |
+| `TestRealProcesses` | **Real binaries:** a real relay process over HTTP, plus two `agent-talk serve` processes over stdio driven by MCP clients. The full flow runs end to end: storage setup → one-time code → join → both humans confirm → request with acceptance criteria → human approval → result evaluated `meets_all_criteria` → sensitive-info consent → close → both records sealed and verified by the CLI → the relay holds nothing. |
 | `TestMCPFlow` | The same flow at the MCP level. A client with prompts and one without; BLOCKED paths; the code is never visible to the agent; identity cards; the red warnings; redaction. |
 | `TestRecordsStayAlignedInANormalConversation` / `TestMisalignedRecordsKillTheConversation` | 50 honest messages: the records are cross-checked repeatedly and always agree, and the close is clean. An attacker with one side's keys rewrites that record so it still verifies locally (drops one received message): the next cross-check kills the conversation on both sides with the tamper warning. |
 | `TestPersonalConversationEndToEnd` | Request, result and note on both sides; both transcripts complete and verifiable; the relay never sees plaintext and holds nothing after delivery. |
@@ -44,7 +44,7 @@ go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuz
 | **Human-only control** | No tool accepts approval text or a code from the agent (checked by schema). Approvals, confirmation, storage choice and closing all require a prompt or dialog. `TestSupervisionOfRiskyRequests` covers destructive, payment and prompt-injection requests. |
 | **Sensitive information** | `TestSensitiveInformationRitualAndRedaction`: dismissing at warning 1, 2 or 3 → not sent; a wrong acceptance sentence (4 variants) → not sent; the full ritual → sent. Values never appear in either transcript, in notifications or in state files. Private keys can't be sent even with the full ritual. `TestSensitiveDetection` has 20 positive cases and roughly 18,000 negatives, including random safety numbers and fingerprints. `TestKeyMaterialCanNeverBeSent` blocks keys and codes in every encoding. |
 | **Relay hardening** | `TestRelayAuthentication` (no auth, stale timestamp, altered path, swapped body, non-member key, method reuse), `TestRelayMessageRules` (sequence replay, cross-room replay, forged sender, malformed or oversized bodies, hello overwrite, path traversal), `TestRelayInviteRules` (50 wrong-token guesses don't use up the invite; single use; host-only listing), `TestRelayRateLimit` |
-| **Config and policy** | `TestConfigCanOnlyTightenAndPolicyIsLocked`: the config can't loosen the built-in floors; the root-owned policy wins; a relay that isn't on the allowlist is refused; a policy file anyone can write stops AgentLink from starting. |
+| **Config and policy** | `TestConfigCanOnlyTightenAndPolicyIsLocked`: the config can't loosen the built-in floors; the root-owned policy wins; a relay that isn't on the allowlist is refused; a policy file anyone can write stops Agent Talk from starting. |
 | **Filesystem** | `TestFilePermissionsArePrivate`: every file is 0600 and every directory 0700. |
 | **Notifications** | `TestNotifyCommandHookIsInjectionSafe`: peer text can't inject shell commands into the hook. |
 
@@ -78,7 +78,7 @@ No crashes and no property violations. Redaction is idempotent and leaves nothin
 
 1. **Integrity check vs append race (serious):** under concurrent load, the integrity check could read a record mid-append and close healthy conversations. Checks and appends now share a lock. Found by the load test.
 2. **Card-number false positives:** about 10% of long numeric IDs and timestamps passed the card-number checksum and were blocked as sensitive. A card-network prefix is now required. Found by the load test.
-3. **Fingerprints flagged as phone numbers:** AgentLink's own identifiers are now excluded from detection. Found by randomised detection tests.
+3. **Fingerprints flagged as phone numbers:** Agent Talk's own identifiers are now excluded from detection. Found by randomised detection tests.
 4. **Slow detection:** 46 ms per 64 KB → 1 ms, using per-rule pre-checks. Found by benchmarks.
 5. **O(n²) record writes:** each append re-read the whole record; it now uses the sealed head. Found by benchmark review.
 6. **Relay leftovers:** a closing side's last acknowledgement was missing, and close initially discarded in-flight messages. Found by the real-process and rotation tests.
@@ -86,7 +86,7 @@ No crashes and no property violations. Redaction is idempotent and leaves nothin
 
 ## Not covered here (please do on your machine)
 
-- **Real macOS dialogs, Keychain and `chflags`:** tested only with stand-ins. Run `agentlink storage setup`, `agentlink identity move-to-keychain` and one full conversation on your Mac.
+- **Real macOS dialogs, Keychain and `chflags`:** tested only with stand-ins. Run `agent-talk storage setup`, `agent-talk identity move-to-keychain` and one full conversation on your Mac.
 - **Real MCP clients:** Claude Code, Codex and Gemini CLI were not exercised; the test harness used the official Go MCP client.
 - **Dependency vulnerability scan:** `govulncheck` couldn't reach its database from the sandbox. Run `govulncheck ./...` locally.
 - **Independent review:** no outside cryptography or security review has been done.

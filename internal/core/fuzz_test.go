@@ -48,8 +48,8 @@ func FuzzRedact(f *testing.F) {
 }
 
 func FuzzVerifyRequest(f *testing.F) {
-	f.Add("AgentLink key=AAAA,ts=1,sig=BBBB", []byte("body"))
-	f.Add("AgentLink ,,,===", []byte(nil))
+	f.Add("Agent Talk key=AAAA,ts=1,sig=BBBB", []byte("body"))
+	f.Add("Agent Talk ,,,===", []byte(nil))
 	f.Fuzz(func(t *testing.T, header string, body []byte) {
 		req, _ := http.NewRequest("POST", "http://x/v1/invites", nil)
 		req.Header.Set("Authorization", header)
@@ -82,7 +82,7 @@ func FuzzRecordFile(f *testing.F) {
 		dir := t.TempDir()
 		st := &core.Store{Dir: dir, RecordsDir: dir, MacKey: make([]byte, 32)}
 		st.Init()
-		os.WriteFile(filepath.Join(dir, "room.agentlink"), content, 0o600)
+		os.WriteFile(filepath.Join(dir, "room.agent-talk"), content, 0o600)
 		if _, err := st.VerifyTranscriptFile("room"); err == nil && len(strings.TrimSpace(string(content))) > 0 {
 			t.Fatalf("random record content verified: %q", content)
 		}

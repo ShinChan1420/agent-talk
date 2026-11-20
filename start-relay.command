@@ -1,12 +1,12 @@
 #!/bin/bash
-# Double-click in Finder: starts the AgentLink relay (Docker if available,
+# Double-click in Finder: starts the Agent Talk relay (Docker if available,
 # otherwise natively). The relay only listens on this Mac: 127.0.0.1:8787.
 cd "$(dirname "$0")" || exit 1
 say() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 healthy() { curl -fsS --max-time 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1; }
-xattr -d com.apple.quarantine bin/agentlink 2>/dev/null; chmod +x bin/agentlink 2>/dev/null
+xattr -d com.apple.quarantine bin/agent-talk 2>/dev/null; chmod +x bin/agent-talk 2>/dev/null
 
-if healthy; then say "✅ The AgentLink relay is already running at http://127.0.0.1:8787"; read -r -p "Press Enter to close"; exit 0; fi
+if healthy; then say "✅ The Agent Talk relay is already running at http://127.0.0.1:8787"; read -r -p "Press Enter to close"; exit 0; fi
 
 started=""
 if command -v docker >/dev/null 2>&1; then
@@ -29,18 +29,18 @@ else
 fi
 
 if [ -z "$started" ]; then
-  mkdir -p "$HOME/.agentlink-relay" && chmod 700 "$HOME/.agentlink-relay"
-  nohup ./bin/agentlink relay --listen 127.0.0.1:8787 --state "$HOME/.agentlink-relay/relay.json" \
-    > "$HOME/.agentlink-relay/relay.log" 2>&1 &
-  echo $! > "$HOME/.agentlink-relay/relay.pid"
+  mkdir -p "$HOME/.agent-talk-relay" && chmod 700 "$HOME/.agent-talk-relay"
+  nohup ./bin/agent-talk relay --listen 127.0.0.1:8787 --state "$HOME/.agent-talk-relay/relay.json" \
+    > "$HOME/.agent-talk-relay/relay.log" 2>&1 &
+  echo $! > "$HOME/.agent-talk-relay/relay.pid"
   for _ in $(seq 1 20); do healthy && break; sleep 0.5; done
   healthy && started="native"
 fi
 
 if [ -n "$started" ]; then
-  say "✅ AgentLink relay is running at http://127.0.0.1:8787 ($started). Only this Mac can reach it."
+  say "✅ Agent Talk relay is running at http://127.0.0.1:8787 ($started). Only this Mac can reach it."
 else
-  say "⚠️  The relay did not start. Log: $HOME/.agentlink-relay/relay.log"
-  tail -20 "$HOME/.agentlink-relay/relay.log" 2>/dev/null
+  say "⚠️  The relay did not start. Log: $HOME/.agent-talk-relay/relay.log"
+  tail -20 "$HOME/.agent-talk-relay/relay.log" 2>/dev/null
 fi
 read -r -p "Press Enter to close"

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -12,25 +13,25 @@ import (
 // Admin policy: an optional file owned by root (Administrators on Windows)
 // that the agent's user account cannot change. It can only make settings
 // STRICTER than the user's config, never looser. If the file exists but is
-// writable by non-root users, AgentLink refuses to start (fail closed).
+// writable by non-root users, Agent Talk refuses to start (fail closed).
 
 var PolicyPath = defaultPolicyPath()
 
 // policyOwnerCheck is a variable so tests can run without being root.
 var policyOwnerCheck = checkPolicyOwnership
 
-// AllowFileIdentityForMigration lets `agentlink identity move-to-keychain`
+// AllowFileIdentityForMigration lets `agent-talk identity move-to-keychain`
 // open a file-based identity when the policy demands the keychain.
 var AllowFileIdentityForMigration bool
 
 func defaultPolicyPath() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "/Library/Application Support/AgentLink/policy.json"
+		return "/Library/Application Support/Agent Talk/policy.json"
 	case "windows":
-		return `C:\ProgramData\AgentLink\policy.json`
+		return `C:\ProgramData\Agent Talk\policy.json`
 	}
-	return "/etc/agentlink/policy.json"
+	return "/etc/agent-talk/policy.json"
 }
 
 type Policy struct {
@@ -45,16 +46,35 @@ type Policy struct {
 	DisableNotifyCommand bool     `json:"disable_notify_command,omitempty"`
 }
 
+// LegacyPolicyPath is where the policy lived before the rename from AgentLink.
+var LegacyPolicyPath = map[string]string{
+	"darwin":  "/Library/Application Support/AgentLink/policy.json",
+	"windows": `C:\ProgramData\AgentLink\policy.json`,
+}[runtime.GOOS]
+
 func loadPolicy() (*Policy, error) {
 	b, err := os.ReadFile(PolicyPath)
 	if errors.Is(err, os.ErrNotExist) {
+		legacy := LegacyPolicyPath
+		if legacy == "" {
+			legacy = "/etc/agentlink/policy.json"
+		}
+		// Fail closed: silently ignoring an admin's policy would loosen their settings.
+		if _, lerr := os.Stat(legacy); lerr == nil {
+			return nil, fmt.Errorf("REFUSING TO START: an admin policy exists at the old AgentLink path %s. An administrator must move it to %s", legacy, PolicyPath)
+		}
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("admin policy %s: %w", PolicyPath, err)
 	}
 	if err := policyOwnerCheck(PolicyPath); err != nil {
-		return nil, fmt.Errorf("REFUSING TO START: admin policy %s is not protected: %w. Fix with: sudo chown root %q && sudo chmod 644 %q", PolicyPath, err, PolicyPath, PolicyPath)
+		fix := fmt.Sprintf("sudo chown root %q && sudo chmod 644 %q", PolicyPath, PolicyPath)
+		if runtime.GOOS == "windows" {
+			d := filepath.Dir(PolicyPath)
+			fix = fmt.Sprintf(`(as Administrator) icacls "%s" /setowner Administrators /T && icacls "%s" /inheritance:r /grant:r Administrators:F SYSTEM:F Users:RX /T`, d, d)
+		}
+		return nil, fmt.Errorf("REFUSING TO START: admin policy %s is not protected: %w. Fix with: %s", PolicyPath, err, fix)
 	}
 	var p Policy
 	if err := json.Unmarshal(b, &p); err != nil {

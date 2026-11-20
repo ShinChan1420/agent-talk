@@ -1,4 +1,4 @@
-// Command agentlink: end-to-end encrypted agent-to-agent messaging over MCP.
+// Command agent-talk: end-to-end encrypted agent-to-agent messaging over MCP.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -22,44 +23,44 @@ import (
 	"github.com/ShinChan1420/agent-talk/internal/relay"
 )
 
-const usage = `agentlink: end-to-end encrypted conversations between AI agents (MCP)
+const usage = `agent-talk: end-to-end encrypted conversations between AI agents (MCP)
 
 Setup
-  agentlink init    [--name NAME] [--relay URL] [--mode personal|enterprise|public] [--dir DIR]
-  agentlink id      show this agent's fingerprint
+  agent-talk init    [--name NAME] [--relay URL] [--mode personal|enterprise|public] [--dir DIR]
+  agent-talk id      show this agent's fingerprint
 
 Run
-  agentlink relay   [--listen 127.0.0.1:8787] [--state FILE] [--org-root PK]... [--revoked-key FP]... [--tls-cert F --tls-key F]
-  agentlink serve [--data-dir DIR] [--relay URL]
+  agent-talk relay   [--listen 127.0.0.1:8787] [--state FILE] [--org-root PK]... [--revoked-key FP]... [--tls-cert F --tls-key F]
+  agent-talk serve [--data-dir DIR] [--relay URL]
                     run the MCP server on stdio (add this to your MCP client).
                     No setup needed: the identity is created on first use and
                     named when a conversation is established.
-  agentlink notify-test   play the normal and urgent notifications
+  agent-talk notify-test   play the normal and urgent notifications
 
 Human-only supervision (run it yourself in a terminal)
-  agentlink confirm CONV_ID               confirm the other agent's identity (type the safety number they read you)
-  agentlink contacts                      list known peer identities
-  agentlink contacts revoke FINGERPRINT   refuse a key from now on (impostor, leaked key)
-  agentlink pending                       list requests waiting for approval
-  agentlink approve CONV_ID MESSAGE_ID    approve a request after reading it
-  agentlink decline CONV_ID MESSAGE_ID [REASON]
+  agent-talk confirm CONV_ID               confirm the other agent's identity (type the safety number they read you)
+  agent-talk contacts                      list known peer identities
+  agent-talk contacts revoke FINGERPRINT   refuse a key from now on (impostor, leaked key)
+  agent-talk pending                       list requests waiting for approval
+  agent-talk approve CONV_ID MESSAGE_ID    approve a request after reading it
+  agent-talk decline CONV_ID MESSAGE_ID [REASON]
 
 Records
-  agentlink storage setup                 choose (and lock) the folder for conversation records
-  agentlink storage show                  where records are kept
-  agentlink transcript CONV_ID [--verify]
+  agent-talk storage setup                 choose (and lock) the folder for conversation records
+  agent-talk storage show                  where records are kept
+  agent-talk transcript CONV_ID [--verify]
 
 Identity
-  agentlink identity rotate               new keys (after a suspected leak); peers must re-pair and re-verify
-  agentlink identity move-to-keychain     macOS: move private keys from identity.json into the Keychain
+  agent-talk identity rotate               new keys (after a suspected leak); peers must re-pair and re-verify
+  agent-talk identity move-to-keychain     macOS: move private keys from identity.json into the Keychain
 
 Enterprise
-  agentlink org init   --org-id ID --out org-root.json
-  agentlink org issue  --org-key org-root.json --name NAME --sign-pk PK [--days 365] --out cert.json
-  agentlink audit keygen  --out audit-key.json
-  agentlink audit decrypt --key audit-key.json --log FILE.jsonl
+  agent-talk org init   --org-id ID --out org-root.json
+  agent-talk org issue  --org-key org-root.json --name NAME --sign-pk PK [--days 365] --out cert.json
+  agent-talk audit keygen  --out audit-key.json
+  agent-talk audit decrypt --key audit-key.json --log FILE.jsonl
 
-Global flag: --config FILE (or $AGENTLINK_CONFIG). Data dir: $AGENTLINK_DATA_DIR (default ~/.agentlink)
+Global flag: --config FILE (or $AGENT_TALK_CONFIG). Data dir: $AGENT_TALK_DATA_DIR (default ~/.agent-talk)
 `
 
 func main() {
@@ -106,7 +107,7 @@ func main() {
 	case "confirm", "verify":
 		err = withAgent(args, func(a *core.Agent, rest []string) error {
 			if len(rest) < 1 {
-				return errors.New("usage: agentlink confirm CONV_ID")
+				return errors.New("usage: agent-talk confirm CONV_ID")
 			}
 			res, err := a.ConfirmPeer(ctx, core.DesktopDialog{}, rest[0])
 			if err != nil {
@@ -127,7 +128,7 @@ func main() {
 			}
 			sc, err := a.Store.LoadStorage()
 			if err != nil {
-				fmt.Println("Not set up yet. Run: agentlink storage setup")
+				fmt.Println("Not set up yet. Run: agent-talk storage setup")
 				return nil
 			}
 			fmt.Printf("Records folder: %s\nLocked against deletion: %v %s\nSet at: %s\n", sc.RecordsDir, sc.Locked, sc.LockNote, sc.SetAt)
@@ -169,11 +170,11 @@ func main() {
 		}
 		err = withAgent(args, func(a *core.Agent, rest []string) error {
 			if len(rest) < 1 {
-				return errors.New("usage: agentlink identity rotate|move-to-keychain")
+				return errors.New("usage: agent-talk identity rotate|move-to-keychain")
 			}
 			switch rest[0] {
 			case "rotate":
-				ok, _, err := core.DesktopDialog{}.Ask(ctx, "Rotate your AgentLink identity?", "This creates new keys, closes every conversation and revokes every invite. Peers must pair again and re-confirm.")
+				ok, _, err := core.DesktopDialog{}.Ask(ctx, "Rotate your Agent Talk identity?", "This creates new keys, closes every conversation and revokes every invite. Peers must pair again and re-confirm.")
 				if err != nil {
 					return err
 				}
@@ -190,10 +191,10 @@ func main() {
 				if err := a.MoveIdentityToKeychain(); err != nil {
 					return err
 				}
-				fmt.Println("Private keys are now in your login keychain (item \"AgentLink identity\"). identity.json only holds public data.\nWhen macOS asks, click \"Allow\", NOT \"Always Allow\", so nothing can read the key silently.\nAlso set \"identity\": {\"storage\": \"keychain\"} in config.json.")
+				fmt.Println("Private keys are now in your login keychain (item \"Agent Talk identity\"). identity.json only holds public data.\nWhen macOS asks, click \"Allow\", NOT \"Always Allow\", so nothing can read the key silently.\nAlso set \"identity\": {\"storage\": \"keychain\"} in config.json.")
 				return nil
 			}
-			return errors.New("usage: agentlink identity rotate|move-to-keychain")
+			return errors.New("usage: agent-talk identity rotate|move-to-keychain")
 		})
 	case "org":
 		err = cmdOrg(args)
@@ -223,7 +224,7 @@ func main() {
 }
 
 func withAgent(args []string, f func(*core.Agent, []string) error) error {
-	fs := flag.NewFlagSet("agentlink", flag.ExitOnError)
+	fs := flag.NewFlagSet("agent-talk", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "config file")
 	verify := fs.Bool("verify", false, "")
 	dataDir := fs.String("data-dir", "", "this agent's private folder (one per agent)")
@@ -234,10 +235,10 @@ func withAgent(args []string, f func(*core.Agent, []string) error) error {
 			home, _ := os.UserHomeDir()
 			*dataDir = filepath.Join(home, (*dataDir)[2:])
 		}
-		os.Setenv("AGENTLINK_DATA_DIR", *dataDir)
+		os.Setenv("AGENT_TALK_DATA_DIR", *dataDir)
 	}
 	if *relayURL != "" {
-		os.Setenv("AGENTLINK_RELAY", *relayURL)
+		os.Setenv("AGENT_TALK_RELAY", *relayURL)
 	}
 	cfg, err := core.LoadConfig(*cfgPath)
 	if err != nil {
@@ -279,7 +280,7 @@ func cmdInit(args []string) error {
 	dir := fs.String("dir", "", "data directory")
 	_ = fs.Parse(args)
 	cfg := core.DefaultConfig()
-	if v := os.Getenv("AGENTLINK_DATA_DIR"); v != "" {
+	if v := os.Getenv("AGENT_TALK_DATA_DIR"); v != "" {
 		cfg.DataDir = v
 	}
 	if *dir != "" {
@@ -323,13 +324,29 @@ func cmdRelay(args []string) error {
 	var roots, revoked multi
 	fs.Var(&roots, "org-root", "only allow agents certified by this org root public key (repeatable)")
 	fs.Var(&revoked, "revoked-key", "refuse this agent key or fingerprint (repeatable)")
+	hostDir := fs.String("host-mcp", "", "also host the MCP server over HTTP (/new, /mcp/<id>), keeping agents' keys in this folder")
 	_ = fs.Parse(args)
 	srv, err := relay.New(relay.Options{StateFile: *state, OrgRoots: roots, RevokedKeys: revoked})
 	if err != nil {
 		return err
 	}
 	hs := &http.Server{Addr: *listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 70 * time.Second}
-	log.Printf("agentlink relay listening on %s (org-locked: %v, tls: %v)", *listen, len(roots) > 0, *tlsCert != "")
+	if *hostDir != "" {
+		if *tlsCert != "" {
+			return errors.New("--host-mcp does not support --tls-cert yet")
+		}
+		_, port, _ := net.SplitHostPort(*listen)
+		h := mcpserver.Host(context.Background(), *hostDir, "http://127.0.0.1:"+port)
+		mux := http.NewServeMux()
+		mux.Handle("/mcp/", h)
+		mux.Handle("/new", h)
+		mux.Handle("/pending/", h)
+		mux.Handle("/", srv)
+		// Tool calls stay open while a person decides on an approval, so no write deadline.
+		hs.Handler, hs.WriteTimeout = mux, 0
+		log.Printf("hosting MCP over HTTP: GET /new for a connection URL; agent keys in %s", *hostDir)
+	}
+	log.Printf("agent-talk relay listening on %s (org-locked: %v, tls: %v)", *listen, len(roots) > 0, *tlsCert != "")
 	if *tlsCert != "" {
 		return hs.ListenAndServeTLS(*tlsCert, *tlsKey)
 	}
@@ -360,7 +377,7 @@ func cmdPending(a *core.Agent, _ []string) error {
 
 func cmdDecide(ctx context.Context, a *core.Agent, cmd string, rest []string) error {
 	if len(rest) < 2 {
-		return errors.New("usage: agentlink " + cmd + " CONV_ID MESSAGE_ID [REASON]")
+		return errors.New("usage: agent-talk " + cmd + " CONV_ID MESSAGE_ID [REASON]")
 	}
 	in := core.ReviewInput{ConversationID: rest[0], MessageID: rest[1], Decision: cmd}
 	if len(rest) > 2 {
@@ -379,7 +396,7 @@ func cmdDecide(ctx context.Context, a *core.Agent, cmd string, rest []string) er
 
 func cmdTranscript(a *core.Agent, rest []string) error {
 	if len(rest) < 1 {
-		return errors.New("usage: agentlink transcript CONV_ID [--verify]")
+		return errors.New("usage: agent-talk transcript CONV_ID [--verify]")
 	}
 	recs, err := a.Store.ReadTranscript(rest[0])
 	if err != nil {
@@ -427,14 +444,14 @@ func writeSecretJSON(path string, v any) error {
 
 func cmdOrg(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: agentlink org init|issue ...")
+		return errors.New("usage: agent-talk org init|issue ...")
 	}
 	fs := flag.NewFlagSet("org", flag.ExitOnError)
 	orgID := fs.String("org-id", "", "organisation id")
 	out := fs.String("out", "", "output file")
 	key := fs.String("org-key", "", "org root key file")
 	name := fs.String("name", "", "agent name")
-	signPK := fs.String("sign-pk", "", "agent sign_pk (from `agentlink id`)")
+	signPK := fs.String("sign-pk", "", "agent sign_pk (from `agent-talk id`)")
 	days := fs.Int("days", 365, "validity")
 	_ = fs.Parse(args[1:])
 	switch args[0] {
@@ -472,14 +489,14 @@ func cmdOrg(args []string) error {
 		}
 		fmt.Printf("Certificate for %s (%s) written to %s, valid until %s\n", *name, core.FormatFingerprint(core.Fingerprint(pk)), *out, c.ExpiresAt)
 	default:
-		return errors.New("usage: agentlink org init|issue ...")
+		return errors.New("usage: agent-talk org init|issue ...")
 	}
 	return nil
 }
 
 func cmdAudit(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: agentlink audit keygen|decrypt ...")
+		return errors.New("usage: agent-talk audit keygen|decrypt ...")
 	}
 	fs := flag.NewFlagSet("audit", flag.ExitOnError)
 	out := fs.String("out", "", "output key file")
@@ -530,7 +547,7 @@ func cmdAudit(args []string) error {
 			fmt.Println(string(p))
 		}
 	default:
-		return errors.New("usage: agentlink audit keygen|decrypt ...")
+		return errors.New("usage: agent-talk audit keygen|decrypt ...")
 	}
 	return nil
 }

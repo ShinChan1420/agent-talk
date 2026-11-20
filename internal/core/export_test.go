@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // SendRawEnvelope lets tests play a malicious (but correctly paired) peer
@@ -52,7 +53,10 @@ func init() {
 	// Policy files are normally required to be root-owned. Test files are
 	// owned by whoever runs the tests, so for non-root runs check only the
 	// "writable by others" rule.
-	if os.Geteuid() > 0 {
+	// Windows (Geteuid is -1) uses ACLs, which TestWindowsPolicyACL covers.
+	if runtime.GOOS == "windows" {
+		policyOwnerCheck = func(string) error { return nil }
+	} else if os.Geteuid() > 0 {
 		policyOwnerCheck = func(path string) error {
 			for _, p := range []string{path, filepath.Dir(path)} {
 				st, err := os.Stat(p)

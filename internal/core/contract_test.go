@@ -142,7 +142,7 @@ func TestNotifyCommandHookIsInjectionSafe(t *testing.T) {
 	out := filepath.Join(dir, "out.txt")
 	cfg := core.DefaultNotifyConfig()
 	cfg.Desktop, cfg.Sound = false, false
-	cfg.Command = `printf '%s|%s|%s' "$AGENTLINK_EVENT" "$AGENTLINK_URGENT" "$AGENTLINK_MESSAGE" > ` + out
+	cfg.Command = `printf '%s|%s|%s' "$AGENT_TALK_EVENT" "$AGENT_TALK_URGENT" "$AGENT_TALK_MESSAGE" > ` + out
 	n := core.NewSystemNotifier(cfg)
 	n.Notify(core.Event{Kind: core.EvApprovalNeeded, Urgent: true, Title: "x", Message: "$(touch " + dir + "/pwned) `id`"})
 	deadline := time.Now().Add(3 * time.Second)

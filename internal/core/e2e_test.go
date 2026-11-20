@@ -75,7 +75,7 @@ func newEnv(t testing.TB, orgRoots ...string) *env {
 func (e *env) agent(name string, mut ...func(*core.Config)) *core.Agent {
 	cfg := core.DefaultConfig()
 	cfg.AgentName = name
-	cfg.DataDir = filepath.Join(e.t.TempDir(), name)
+	cfg.DataDir = filepath.Join(e.t.TempDir(), "data")
 	cfg.RelayURL = e.url
 	for _, m := range mut {
 		m(cfg)
@@ -219,6 +219,9 @@ func (y *yesApprover) AskFolder(ctx context.Context, title, detail string) (stri
 }
 
 func (y *yesApprover) Ask(ctx context.Context, title, detail string) (bool, string, error) {
+	if strings.Contains(title, "safety numbers match") {
+		return y.sn != "" && strings.Contains(detail, y.sn), "compared by test human", nil
+	}
 	y.asked++
 	return true, "ok from test human", nil
 }
@@ -353,7 +356,7 @@ func TestMaliciousRelayCannotImpersonateHost(t *testing.T) {
 				EphPK: core.B64(eph.PublicKey().Bytes()), Mode: "personal", InviteID: code.InviteIDString(), RoomID: room, Time: time.Now().Unix()}
 			h.SignWith(mallory.ID.SignSK) // validly signed, but by the wrong identity
 			plain, _ := json.Marshal(h)
-			nonce, ct, _ := core.Seal(code.PairKey(), plain, []byte("agentlink/hello/v1|"+code.InviteIDString()+"|"+room+"|host"))
+			nonce, ct, _ := core.Seal(code.PairKey(), plain, []byte("agent-talk/hello/v1|"+code.InviteIDString()+"|"+room+"|host"))
 			b, _ := json.Marshal(core.HelloPost{Hello: core.B64(nonce) + "." + core.B64(ct)})
 			return b
 		}
@@ -642,5 +645,24 @@ func TestInferKind(t *testing.T) {
 		if got := core.InferKind(text, true); got != want {
 			t.Errorf("%q: got %s want %s", text, got, want)
 		}
+	}
+}
+
+// A relay restarted with its state wiped forgets the room: the conversation is
+// closed once with a clear warning, instead of warning on every poll forever.
+func TestForgottenRoomClosesOnce(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := e.agent("alice"), e.agent("bob")
+	room, _ := pair(t, alice, bob, core.ModePersonal)
+	e.hook.inner = must(relay.New(relay.Options{Logger: log.New(io.Discard, "", 0)}))
+	r := must(alice.Check(ctx, "", 0))
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "no longer has this conversation") {
+		t.Fatalf("warnings: %v", r.Warnings)
+	}
+	if c := must(alice.Store.LoadConversation(room)); c.Status != "closed" {
+		t.Fatalf("status %s", c.Status)
+	}
+	if n := alice.Pending(ctx); n != 0 {
+		t.Fatalf("listener would keep waking: pending=%d", n)
 	}
 }

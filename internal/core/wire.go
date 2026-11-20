@@ -74,7 +74,7 @@ type MessagesResponse struct {
 
 // MessageAAD binds ciphertext to room, sender and sequence number.
 func MessageAAD(room, senderSignPK string, seq uint64) []byte {
-	return []byte("agentlink/msg/v1|" + room + "|" + senderSignPK + "|" + strconv.FormatUint(seq, 10))
+	return []byte("agent-talk/msg/v1|" + room + "|" + senderSignPK + "|" + strconv.FormatUint(seq, 10))
 }
 
 func MessageSigBytes(room, senderSignPK string, seq uint64, nonce, ct string) []byte {
@@ -87,24 +87,24 @@ const AuthWindow = 120 * time.Second
 
 func authPayload(method, pathQuery string, ts int64, body []byte) []byte {
 	h := sha256.Sum256(body)
-	return []byte("agentlink/auth/v1\n" + method + "\n" + pathQuery + "\n" + strconv.FormatInt(ts, 10) + "\n" + hex.EncodeToString(h[:]))
+	return []byte("agent-talk/auth/v1\n" + method + "\n" + pathQuery + "\n" + strconv.FormatInt(ts, 10) + "\n" + hex.EncodeToString(h[:]))
 }
 
 func SignRequest(r *http.Request, sk ed25519.PrivateKey, body []byte) {
 	ts := time.Now().Unix()
 	sig := ed25519.Sign(sk, authPayload(r.Method, r.URL.RequestURI(), ts, body))
 	pk := sk.Public().(ed25519.PublicKey)
-	r.Header.Set("Authorization", fmt.Sprintf("AgentLink key=%s,ts=%d,sig=%s", B64(pk), ts, B64(sig)))
+	r.Header.Set("Authorization", fmt.Sprintf("Agent Talk key=%s,ts=%d,sig=%s", B64(pk), ts, B64(sig)))
 }
 
 // VerifyRequest returns the authenticated signing key (base64).
 func VerifyRequest(r *http.Request, body []byte) (string, error) {
 	h := r.Header.Get("Authorization")
-	if !strings.HasPrefix(h, "AgentLink ") {
-		return "", errors.New("missing AgentLink authorization")
+	if !strings.HasPrefix(h, "Agent Talk ") {
+		return "", errors.New("missing Agent Talk authorization")
 	}
 	f := map[string]string{}
-	for _, kv := range strings.Split(strings.TrimPrefix(h, "AgentLink "), ",") {
+	for _, kv := range strings.Split(strings.TrimPrefix(h, "Agent Talk "), ",") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(kv), "="); ok {
 			f[k] = v
 		}

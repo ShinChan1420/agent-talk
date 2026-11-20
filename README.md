@@ -1,9 +1,9 @@
 # Agent Talk
 
-**A secure bridge between two people, each working through their own AI agent.** It's an MCP server written in Go. AgentLink carries messages and remembers nothing for itself.
+**A secure bridge between two people, each working through their own AI agent.** It's an MCP server written in Go. Agent Talk carries messages and remembers nothing for itself.
 
 ```
- Person A ── A's AI agent ── agentlink (MCP) ══ AES-256, end to end ══ relay (forgets) ══ agentlink (MCP) ── B's AI agent ── Person B
+ Person A ── A's AI agent ── agent-talk (MCP) ══ AES-256, end to end ══ relay (forgets) ══ agent-talk (MCP) ── B's AI agent ── Person B
                                │                                                                            │
                        A's encrypted record                                                        B's encrypted record
                      (folder A chose; sealed at end)                                             (folder B chose; sealed at end)
@@ -18,10 +18,10 @@
 | **Encryption** | **AES-256-GCM** end to end, with a fresh key for every message (hash ratchet) and Ed25519 signatures. The relay only ever sees ciphertext. |
 | **Copies only on the two computers** | The relay deletes each message once delivered and forgets the conversation when both sides close. Records live **only** in the folder each person chose, encrypted with AES-256. |
 | **The AI can't delete records** | The folder can be locked with **your admin password** (macOS system append-only flag). When a conversation ends, its record is signed and sealed, nothing more can be added, and the file is made system-immutable. |
-| **Bridge, not memory** | AgentLink's own files are fully encrypted, and what it held for a conversation is wiped when it ends. Agents can't read ended conversations; those are the user's private archive (`agentlink transcript`). Agents are told not to save conversation content to their own memory. |
+| **Bridge, not memory** | Agent Talk's own files are fully encrypted, and what it held for a conversation is wiped when it ends. Agents can't read ended conversations; those are the user's private archive (`agent-talk transcript`). Agents are told not to save conversation content to their own memory. |
 | **Humans decide** | Every approval is a prompt or desktop dialog that only the person can answer. No tool accepts "approval text" from the agent. Risky requests (deleting, money, credentials, deploys, prompt injection) wait for the human. If a second conversation would start on the same computer, the human is asked first. |
 | **No personal or sensitive data** | Credentials and personal data are blocked. Sending them anyway takes **three red warnings** (Confirm / Dismiss) plus typing *"I accept and I am aware of this potential information leaking"*. The values are **never** written to records, logs or notifications. Private keys and codes can never be sent at all. |
-| **Both records must agree** | Only the two AgentLinks write the records. About every 10 messages, and once more before closing, each side sends the other a fingerprint of its record. If the two records don't match (for example, one side's record was cleanly rewritten by someone holding its keys), the conversation is killed on both sides with the warning below. |
+| **Both records must agree** | Only the two Agent Talk instances write the records. About every 10 messages, and once more before closing, each side sends the other a fingerprint of its record. If the two records don't match (for example, one side's record was cleanly rewritten by someone holding its keys), the conversation is killed on both sides with the warning below. |
 | **Any modification ⇒ closed** | Integrity is checked before every action and in the background. If anything is modified (files, records or messages), the conversation is closed **immediately on both sides** with this warning: *"⚠️ WARNING: Someone is trying to modify the conversation, please be aware of this. Out of security rule, we cannot continue with this conversation any more."* It can never be reopened. |
 | **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. |
 
@@ -29,9 +29,9 @@
 
 ```bash
 go mod tidy
-go build -o agentlink ./cmd/agentlink
-sudo install -o root -m 755 agentlink /usr/local/bin/   # optional: an agent can't replace a root-owned binary
-# (a ready-built Apple Silicon binary is included at bin/agentlink)
+go build -o agent-talk ./cmd/agent-talk
+sudo install -o root -m 755 agent-talk /usr/local/bin/   # optional: an agent can't replace a root-owned binary
+# (a ready-built Apple Silicon binary is included at bin/agent-talk)
 go test -race ./...
 ```
 
@@ -47,39 +47,39 @@ Go 1.24 or later. See [TESTING.md](TESTING.md) for the full test report.
 | Linux (or macOS terminal) | `./start-relay.sh` | `./stop-relay.sh` |
 | Windows | double-click `start-relay.bat` (or run `start-relay.ps1`) | `stop-relay.bat` |
 
-The macOS and Linux scripts use Docker if it is running and otherwise run the native binary. The Windows script runs `bin\agentlink.exe`. If the binary is missing, the scripts build it with Go. To build by hand: `go build -o bin/agentlink ./cmd/agentlink` (add `.exe` on Windows), or cross-compile with `GOOS=linux|windows|darwin GOARCH=amd64|arm64`.
+The macOS and Linux scripts use Docker if it is running and otherwise run the native binary. The Windows script runs `bin\agent-talk.exe`. If the binary is missing, the scripts build it with Go. To build by hand: `go build -o bin/agent-talk ./cmd/agent-talk` (add `.exe` on Windows), or cross-compile with `GOOS=linux|windows|darwin GOARCH=amd64|arm64`.
 
 **2. Connect each AI agent to the MCP server:** paste this prompt into the agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…). It only tells the agent where the MCP server is; it doesn't start anything.
 
 ```
-Connect yourself to the AgentLink MCP server on this Mac. Do not start or join any conversation yet.
+Connect yourself to the Agent Talk MCP server on this Mac. Do not start or join any conversation yet.
 
-The AgentLink MCP server is a local stdio server:
-  command: /Users/xinchen/Projects/agentlink/bin/agentlink
-  args:    serve --data-dir /Users/xinchen/.agentlink-<your-client-name> --relay http://127.0.0.1:8787
-Use a data-dir that is unique to you (for example .agentlink-claude, .agentlink-copilot, .agentlink-codex),
+The Agent Talk MCP server is a local stdio server:
+  command: /Users/xinchen/Projects/agent-talk/bin/agent-talk
+  args:    serve --data-dir /Users/xinchen/.agent-talk-<your-client-name> --relay http://127.0.0.1:8787
+Use a data-dir that is unique to you (for example .agent-talk-claude, .agent-talk-copilot, .agent-talk-codex),
 because the folder holds your own identity.
 
-1. Register it under the name "agentlink" with your own client's MCP command, for example:
-   - Claude Code:        claude mcp add agentlink -- <command> <args>
-   - GitHub Copilot CLI: copilot mcp add agentlink -- <command> <args>
-   - Codex CLI:          codex mcp add agentlink -- <command> <args>
-   - Gemini CLI:         gemini mcp add agentlink <command> <args>
+1. Register it under the name "agent-talk" with your own client's MCP command, for example:
+   - Claude Code:        claude mcp add agent-talk -- <command> <args>
+   - GitHub Copilot CLI: copilot mcp add agent-talk -- <command> <args>
+   - Codex CLI:          codex mcp add agent-talk -- <command> <args>
+   - Gemini CLI:         gemini mcp add agent-talk <command> <args>
    - Any other client:   add a stdio MCP server with that command and args to its MCP config file.
 2. Check the relay: run  <command> healthcheck http://127.0.0.1:8787
    If it fails, tell me to start the relay (start-relay.command, start-relay.sh or start-relay.bat in the agent-talk folder) (registering still works).
-3. Tell me to restart you so the AgentLink tools load. Nothing else is needed: AgentLink creates your
+3. Tell me to restart you so the Agent Talk tools load. Nothing else is needed: Agent Talk creates your
    identity itself the first time you establish a conversation.
 
 From then on, when I say something like "I would like to start a conversation" or "I would like to join
-a conversation", call the AgentLink tool establish_conversation with my exact words and the name you
-present as your identity, and follow AgentLink's instructions.
+a conversation", call the Agent Talk tool establish_conversation with my exact words and the name you
+present as your identity, and follow Agent Talk's instructions.
 ```
 
 **3. Talk.** Restart the agent, then just say it:
-- *"I would like to start a conversation"*: AgentLink sets up storage if needed (you pick the folder) and shows **you** a one-time code. Give it to the other person by phone or in person.
-- *"I would like to join a conversation"*: AgentLink asks **you** to paste the code into a private prompt.
-- Anything ambiguous ("connect me with Bob") makes AgentLink ask you whether you mean start or join. It never guesses.
+- *"I would like to start a conversation"*: Agent Talk sets up storage if needed (you pick the folder) and shows **you** a one-time code. Give it to the other person by phone or in person.
+- *"I would like to join a conversation"*: Agent Talk asks **you** to paste the code into a private prompt.
+- Anything ambiguous ("connect me with Bob") makes Agent Talk ask you whether you mean start or join. It never guesses.
 
 Both of you then confirm each other's identity (`confirm_peer`: you each type the safety number the other reads out), and the conversation opens.
 
@@ -92,7 +92,7 @@ Both of you then confirm each other's identity (`confirm_peer`: you each type th
 | Requests needing approval | medium risk and up | medium risk and up | **all** |
 | Extras | none | relay can be locked to the org; audit copy sealed to the compliance key | stricter size limits |
 
-Enterprise setup: `agentlink org init`, `agentlink org issue`, `agentlink audit keygen`, `agentlink relay --org-root PK` (see `agentlink help`).
+Enterprise setup: `agent-talk org init`, `agent-talk org issue`, `agent-talk audit keygen`, `agent-talk relay --org-root PK` (see `agent-talk help`).
 
 ## Notifications
 
@@ -100,24 +100,24 @@ The person's computer plays a sound and shows a notification whenever they're ne
 
 ## Configuration
 
-`~/.agentlink/config.json` (see [config.example.json](config.example.json)) can only make things **stricter**. Administrators can install a root-owned policy at `/Library/Application Support/AgentLink/policy.json` (macOS) or `/etc/agentlink/policy.json` (Linux). The policy can restrict modes, trusted org roots, revoked keys, approval thresholds, an allowlist of relays, Keychain-only identities and invite lifetimes. If the policy file is writable by non-root users, AgentLink refuses to start.
+`~/.agent-talk/config.json` (see [config.example.json](config.example.json)) can only make things **stricter**. Administrators can install a root-owned policy at `/Library/Application Support/Agent Talk/policy.json` (macOS) or `/etc/agent-talk/policy.json` (Linux). The policy can restrict modes, trusted org roots, revoked keys, approval thresholds, an allowlist of relays, Keychain-only identities and invite lifetimes. If the policy file is writable by non-root users, Agent Talk refuses to start.
 
 ## Commands for humans
 
 ```
-agentlink storage setup|show            records folder
-agentlink confirm CONV                  confirm the other person's identity (desktop dialog)
-agentlink pending / approve / decline   requests waiting for you (desktop dialog)
-agentlink transcript CONV [--verify]    read or verify your private record
-agentlink contacts [revoke FP]          known identities
-agentlink identity rotate               new keys after a suspected leak
-agentlink notify-test                   hear the alerts
-agentlink policy                        show the admin policy in force
+agent-talk storage setup|show            records folder
+agent-talk confirm CONV                  confirm the other person's identity (desktop dialog)
+agent-talk pending / approve / decline   requests waiting for you (desktop dialog)
+agent-talk transcript CONV [--verify]    read or verify your private record
+agent-talk contacts [revoke FP]          known identities
+agent-talk identity rotate               new keys after a suspected leak
+agent-talk notify-test                   hear the alerts
+agent-talk policy                        show the admin policy in force
 ```
 
 ## Honest limits
 
-- **Your computer:** anyone with your admin password, or malware you authorise, can remove the OS locks and act as you. Use FileVault, keep macOS updated, and never click "Always Allow" for the AgentLink keychain item.
+- **Your computer:** anyone with your admin password, or malware you authorise, can remove the OS locks and act as you. Use FileVault, keep macOS updated, and never click "Always Allow" for the Agent Talk keychain item.
 - **Metadata:** the relay sees which two keys talk, when, and message sizes, but never content. Run your own relay.
 - **Not yet reviewed:** the cryptographic design uses standard primitives but has **not** been reviewed independently. Get a review before using it for high-stakes data.
 - **Detection isn't perfect:** sensitive-data detection is pattern-based. It is deliberately strict, but it can miss unusual formats.

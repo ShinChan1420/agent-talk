@@ -12,7 +12,7 @@ import (
 
 // Cross-side alignment check (hard-coded).
 //
-// Only AgentLink writes records, but if anything ever made one side's record
+// Only Agent Talk writes records, but if anything ever made one side's record
 // differ from the other's, the two would no longer describe the same
 // conversation. So every AlignEvery messages, and just before closing, each
 // side sends the other a digest of its record:
@@ -41,7 +41,7 @@ type alignBody struct {
 // recordDigest chains the message records of one direction, up to limit
 // messages (limit < 0 means all). It returns how many were included.
 func recordDigest(recs []Record, event string, limit int) (int, string) {
-	h := sha256.Sum256([]byte("agentlink/align/v1")) // same seed on both sides
+	h := sha256.Sum256([]byte("agent-talk/align/v1")) // same seed on both sides
 	n := 0
 	for _, r := range recs {
 		if r.Event != event || r.MessageID == "" || r.CTSHA256 == "" {

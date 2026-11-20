@@ -97,13 +97,13 @@ func pct(d []time.Duration, p float64) time.Duration {
 }
 
 // TestLoad: many conversations at once through one relay.
-// Run with: AGENTLINK_LOAD=1 go test -run TestLoad -v ./internal/core
+// Run with: AGENT_TALK_LOAD=1 go test -run TestLoad -v ./internal/core
 func TestLoad(t *testing.T) {
-	if os.Getenv("AGENTLINK_LOAD") == "" {
-		t.Skip("set AGENTLINK_LOAD=1 to run the load test")
+	if os.Getenv("AGENT_TALK_LOAD") == "" {
+		t.Skip("set AGENT_TALK_LOAD=1 to run the load test")
 	}
 	pairs, perSide := 25, 40
-	if v, _ := strconv.Atoi(os.Getenv("AGENTLINK_LOAD_PAIRS")); v > 0 {
+	if v, _ := strconv.Atoi(os.Getenv("AGENT_TALK_LOAD_PAIRS")); v > 0 {
 		pairs = v
 	}
 	stateDir := t.TempDir()
@@ -224,8 +224,8 @@ func TestLoad(t *testing.T) {
 
 // TestLongConversation: appends stay flat and verification stays fast.
 func TestLongConversation(t *testing.T) {
-	if os.Getenv("AGENTLINK_LOAD") == "" {
-		t.Skip("set AGENTLINK_LOAD=1")
+	if os.Getenv("AGENT_TALK_LOAD") == "" {
+		t.Skip("set AGENT_TALK_LOAD=1")
 	}
 	dir := t.TempDir()
 	st := &core.Store{Dir: dir, RecordsDir: dir, MacKey: core.RandomBytes(32)}

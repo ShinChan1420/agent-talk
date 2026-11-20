@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-// Every approval in AgentLink comes from the human through one of two
+// Every approval in Agent Talk comes from the human through one of two
 // channels the agent cannot answer:
 //
 //  1. MCP elicitation: the MCP client draws the prompt and the user answers it.
-//  2. A native desktop dialog drawn by AgentLink itself (macOS osascript,
+//  2. A native desktop dialog drawn by Agent Talk itself (macOS osascript,
 //     Linux zenity/kdialog, Windows PowerShell), launched by absolute path.
 //
 // There is deliberately no way to approve by passing text through a tool
@@ -201,7 +201,7 @@ func (DesktopDialog) Ask(ctx context.Context, title, detail string) (bool, strin
 	detail = clip(detail, 1800)
 	switch kind {
 	case "osascript":
-		script := `display dialog "` + osaEscape2(detail) + `" with title "AgentLink: ` + osaEscape2(title) +
+		script := `display dialog "` + osaEscape2(detail) + `" with title "Agent Talk: ` + osaEscape2(title) +
 			`" buttons {"Deny", "Approve"} default button "Deny" cancel button "Deny" with icon caution giving up after 600`
 		out, err := exec.CommandContext(ctx, bin, "-e", script).Output()
 		if err != nil {
@@ -210,13 +210,13 @@ func (DesktopDialog) Ask(ctx context.Context, title, detail string) (bool, strin
 		s := string(out)
 		return strings.Contains(s, "button returned:Approve") && !strings.Contains(s, "gave up:true"), "approved in desktop dialog", nil
 	case "zenity":
-		err := exec.CommandContext(ctx, bin, "--question", "--title=AgentLink: "+title, "--text="+detail, "--ok-label=Approve", "--cancel-label=Deny", "--default-cancel", "--timeout=600").Run()
+		err := exec.CommandContext(ctx, bin, "--question", "--title=Agent Talk: "+title, "--text="+detail, "--ok-label=Approve", "--cancel-label=Deny", "--default-cancel", "--timeout=600").Run()
 		return err == nil, "desktop dialog", nil
 	case "kdialog":
-		err := exec.CommandContext(ctx, bin, "--title", "AgentLink: "+title, "--warningyesno", detail, "--yes-label", "Approve", "--no-label", "Deny").Run()
+		err := exec.CommandContext(ctx, bin, "--title", "Agent Talk: "+title, "--warningyesno", detail, "--yes-label", "Approve", "--no-label", "Deny").Run()
 		return err == nil, "desktop dialog", nil
 	case "powershell":
-		ps := `Add-Type -AssemblyName PresentationFramework;$r=[System.Windows.MessageBox]::Show('` + psEscape2(detail) + `','AgentLink: ` + psEscape2(title) + `','YesNo','Warning','No');if($r -eq 'Yes'){exit 0}else{exit 1}`
+		ps := `Add-Type -AssemblyName PresentationFramework;$r=[System.Windows.MessageBox]::Show('` + psEscape2(detail) + `','Agent Talk: ` + psEscape2(title) + `','YesNo','Warning','No');if($r -eq 'Yes'){exit 0}else{exit 1}`
 		err := exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", ps).Run()
 		return err == nil, "desktop dialog", nil
 	}
@@ -228,7 +228,7 @@ func (DesktopDialog) AskDanger(ctx context.Context, title, detail string) (bool,
 	detail = clip(detail, 1800)
 	switch kind {
 	case "osascript":
-		script := `display dialog "` + osaEscape2(detail) + `" with title "⛔ AgentLink: ` + osaEscape2(title) +
+		script := `display dialog "` + osaEscape2(detail) + `" with title "⛔ Agent Talk: ` + osaEscape2(title) +
 			`" buttons {"Dismiss", "Confirm"} default button "Dismiss" cancel button "Dismiss" with icon stop giving up after 600`
 		out, err := exec.CommandContext(ctx, bin, "-e", script).Output()
 		if err != nil {
@@ -237,14 +237,14 @@ func (DesktopDialog) AskDanger(ctx context.Context, title, detail string) (bool,
 		s := string(out)
 		return strings.Contains(s, "button returned:Confirm") && !strings.Contains(s, "gave up:true"), nil
 	case "zenity":
-		err := exec.CommandContext(ctx, bin, "--question", "--icon-name=dialog-error", "--title=⛔ AgentLink: "+title,
+		err := exec.CommandContext(ctx, bin, "--question", "--icon-name=dialog-error", "--title=⛔ Agent Talk: "+title,
 			"--text=<span foreground='red' weight='bold'>"+htmlEscape(detail)+"</span>", "--ok-label=Confirm", "--cancel-label=Dismiss", "--default-cancel", "--timeout=600").Run()
 		return err == nil, nil
 	case "kdialog":
-		err := exec.CommandContext(ctx, bin, "--title", "AgentLink: "+title, "--warningyesno", "<font color='red'><b>"+htmlEscape(detail)+"</b></font>", "--yes-label", "Confirm", "--no-label", "Dismiss").Run()
+		err := exec.CommandContext(ctx, bin, "--title", "Agent Talk: "+title, "--warningyesno", "<font color='red'><b>"+htmlEscape(detail)+"</b></font>", "--yes-label", "Confirm", "--no-label", "Dismiss").Run()
 		return err == nil, nil
 	case "powershell":
-		ps := `Add-Type -AssemblyName PresentationFramework;$r=[System.Windows.MessageBox]::Show('` + psEscape2(detail) + `','AgentLink: ` + psEscape2(title) + `','YesNo','Error','No');if($r -eq 'Yes'){exit 0}else{exit 1}`
+		ps := `Add-Type -AssemblyName PresentationFramework;$r=[System.Windows.MessageBox]::Show('` + psEscape2(detail) + `','Agent Talk: ` + psEscape2(title) + `','YesNo','Error','No');if($r -eq 'Yes'){exit 0}else{exit 1}`
 		err := exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", ps).Run()
 		return err == nil, nil
 	}
@@ -258,14 +258,14 @@ func (DesktopDialog) AskFolder(ctx context.Context, title, detail string) (strin
 	switch kind {
 	case "osascript":
 		// Explain first, then show the native folder picker.
-		_, _ = exec.CommandContext(ctx, bin, "-e", `display dialog "`+osaEscape2(clip(detail, 1500))+`" with title "AgentLink: `+osaEscape2(title)+`" buttons {"Choose folder…"} default button 1 with icon note giving up after 600`).Output()
-		out, err = exec.CommandContext(ctx, bin, "-e", `POSIX path of (choose folder with prompt "AgentLink: `+osaEscape2(title)+`")`).Output()
+		_, _ = exec.CommandContext(ctx, bin, "-e", `display dialog "`+osaEscape2(clip(detail, 1500))+`" with title "Agent Talk: `+osaEscape2(title)+`" buttons {"Choose folder…"} default button 1 with icon note giving up after 600`).Output()
+		out, err = exec.CommandContext(ctx, bin, "-e", `POSIX path of (choose folder with prompt "Agent Talk: `+osaEscape2(title)+`")`).Output()
 	case "zenity":
-		out, err = exec.CommandContext(ctx, bin, "--file-selection", "--directory", "--title=AgentLink: "+title).Output()
+		out, err = exec.CommandContext(ctx, bin, "--file-selection", "--directory", "--title=Agent Talk: "+title).Output()
 	case "kdialog":
-		out, err = exec.CommandContext(ctx, bin, "--title", "AgentLink: "+title, "--getexistingdirectory").Output()
+		out, err = exec.CommandContext(ctx, bin, "--title", "Agent Talk: "+title, "--getexistingdirectory").Output()
 	case "powershell":
-		ps := `Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;$d.Description='` + psEscape2(title) + `';if($d.ShowDialog() -eq 'OK'){Write-Output $d.SelectedPath}else{exit 1}`
+		ps := psUTF8 + `Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;$d.Description='` + psEscape2(title) + `';if($d.ShowDialog() -eq 'OK'){Write-Output $d.SelectedPath}else{exit 1}`
 		out, err = exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", ps).Output()
 	default:
 		return "", false, ErrNoApprover
@@ -298,13 +298,13 @@ func (DesktopDialog) ShowSecret(ctx context.Context, title, detail, secret strin
 	detail = clip(detail, 1500)
 	switch kind {
 	case "osascript":
-		_, _ = exec.CommandContext(ctx, bin, "-e", `display dialog "`+osaEscape2(detail)+`" with title "AgentLink: `+osaEscape2(title)+`" default answer "`+osaEscape2(secret)+`" buttons {"Done"} default button "Done" with icon note giving up after 900`).Output()
+		_, _ = exec.CommandContext(ctx, bin, "-e", `display dialog "`+osaEscape2(detail)+`" with title "Agent Talk: `+osaEscape2(title)+`" default answer "`+osaEscape2(secret)+`" buttons {"Done"} default button "Done" with icon note giving up after 900`).Output()
 	case "zenity":
-		_ = exec.CommandContext(ctx, bin, "--entry", "--title=AgentLink: "+title, "--text="+detail, "--entry-text="+secret, "--timeout=900").Run()
+		_ = exec.CommandContext(ctx, bin, "--entry", "--title=Agent Talk: "+title, "--text="+detail, "--entry-text="+secret, "--timeout=900").Run()
 	case "kdialog":
-		_ = exec.CommandContext(ctx, bin, "--title", "AgentLink: "+title, "--inputbox", detail, secret).Run()
+		_ = exec.CommandContext(ctx, bin, "--title", "Agent Talk: "+title, "--inputbox", detail, secret).Run()
 	case "powershell":
-		_ = exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", `Add-Type -AssemblyName Microsoft.VisualBasic;[void][Microsoft.VisualBasic.Interaction]::InputBox('`+psEscape2(detail)+`','AgentLink: `+psEscape2(title)+`','`+psEscape2(secret)+`')`).Run()
+		_ = exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", `Add-Type -AssemblyName Microsoft.VisualBasic;[void][Microsoft.VisualBasic.Interaction]::InputBox('`+psEscape2(detail)+`','Agent Talk: `+psEscape2(title)+`','`+psEscape2(secret)+`')`).Run()
 	default:
 		return ErrNoApprover
 	}
@@ -319,15 +319,30 @@ func (DesktopDialog) Choose(ctx context.Context, title, detail string, options [
 		for _, o := range options {
 			q = append(q, `"`+osaEscape2(o)+`"`)
 		}
-		out, err := exec.CommandContext(ctx, bin, "-e", `choose from list {`+strings.Join(q, ", ")+`} with title "AgentLink: `+osaEscape2(title)+`" with prompt "`+osaEscape2(clip(detail, 600))+`"`).Output()
+		out, err := exec.CommandContext(ctx, bin, "-e", `choose from list {`+strings.Join(q, ", ")+`} with title "Agent Talk: `+osaEscape2(title)+`" with prompt "`+osaEscape2(clip(detail, 600))+`"`).Output()
 		s := strings.TrimSpace(string(out))
 		if err != nil || s == "false" || s == "" {
 			return "", false, nil
 		}
 		return s, true, nil
 	case "zenity":
-		args := []string{"--list", "--title=AgentLink: " + title, "--text=" + detail, "--column=Choice"}
+		args := []string{"--list", "--title=Agent Talk: " + title, "--text=" + detail, "--column=Choice"}
 		out, err := exec.CommandContext(ctx, bin, append(args, options...)...).Output()
+		if err != nil {
+			return "", false, nil
+		}
+		return strings.TrimSpace(string(out)), true, nil
+	case "powershell":
+		var q []string
+		for _, o := range options {
+			q = append(q, `'`+psEscape2(o)+`'`)
+		}
+		ps := psUTF8 + `Add-Type -AssemblyName System.Windows.Forms;$f=New-Object System.Windows.Forms.Form;$f.Text='Agent Talk: ` + psEscape2(title) + `';$f.Width=460;$f.Height=300;$f.TopMost=$true;$f.StartPosition='CenterScreen';` +
+			`$l=New-Object System.Windows.Forms.Label;$l.Text='` + psEscape2(clip(detail, 600)) + `';$l.Dock='Top';$l.Height=80;` +
+			`$b=New-Object System.Windows.Forms.ListBox;$b.Dock='Fill';$b.Items.AddRange(@(` + strings.Join(q, ",") + `));` +
+			`$o=New-Object System.Windows.Forms.Button;$o.Text='OK';$o.Dock='Bottom';$o.DialogResult='OK';$f.AcceptButton=$o;` +
+			`$f.Controls.AddRange(@($b,$l,$o));if($f.ShowDialog() -eq 'OK' -and $b.SelectedItem){Write-Output $b.SelectedItem}else{exit 1}`
+		out, err := exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", ps).Output()
 		if err != nil {
 			return "", false, nil
 		}
@@ -335,6 +350,9 @@ func (DesktopDialog) Choose(ctx context.Context, title, detail string, options [
 	}
 	return "", false, ErrNoApprover
 }
+
+// psUTF8 makes Windows PowerShell write UTF-8; its default OEM code page turns 王 or é into "?".
+const psUTF8 = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
 
 func htmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
@@ -345,7 +363,7 @@ func (DesktopDialog) AskText(ctx context.Context, title, detail, label string) (
 	detail = clip(detail, 1800)
 	switch kind {
 	case "osascript":
-		script := `text returned of (display dialog "` + osaEscape2(detail+"\n\n"+label) + `" with title "AgentLink: ` + osaEscape2(title) +
+		script := `text returned of (display dialog "` + osaEscape2(detail+"\n\n"+label) + `" with title "Agent Talk: ` + osaEscape2(title) +
 			`" default answer "" buttons {"Cancel", "Confirm"} default button "Confirm" cancel button "Cancel" with icon caution giving up after 600)`
 		out, err := exec.CommandContext(ctx, bin, "-e", script).Output()
 		if err != nil {
@@ -353,19 +371,19 @@ func (DesktopDialog) AskText(ctx context.Context, title, detail, label string) (
 		}
 		return strings.TrimSpace(string(out)), true, nil
 	case "zenity":
-		out, err := exec.CommandContext(ctx, bin, "--entry", "--title=AgentLink: "+title, "--text="+detail+"\n\n"+label, "--timeout=600").Output()
+		out, err := exec.CommandContext(ctx, bin, "--entry", "--title=Agent Talk: "+title, "--text="+detail+"\n\n"+label, "--timeout=600").Output()
 		if err != nil {
 			return "", false, nil
 		}
 		return strings.TrimSpace(string(out)), true, nil
 	case "kdialog":
-		out, err := exec.CommandContext(ctx, bin, "--title", "AgentLink: "+title, "--inputbox", detail+"\n\n"+label).Output()
+		out, err := exec.CommandContext(ctx, bin, "--title", "Agent Talk: "+title, "--inputbox", detail+"\n\n"+label).Output()
 		if err != nil {
 			return "", false, nil
 		}
 		return strings.TrimSpace(string(out)), true, nil
 	case "powershell":
-		ps := `Add-Type -AssemblyName Microsoft.VisualBasic;$v=[Microsoft.VisualBasic.Interaction]::InputBox('` + psEscape2(detail+"\n\n"+label) + `','AgentLink: ` + psEscape2(title) + `','');if($v -eq ''){exit 1};Write-Output $v`
+		ps := psUTF8 + `Add-Type -AssemblyName Microsoft.VisualBasic;$v=[Microsoft.VisualBasic.Interaction]::InputBox('` + psEscape2(detail+"\n\n"+label) + `','Agent Talk: ` + psEscape2(title) + `','');if($v -eq ''){exit 1};Write-Output $v`
 		out, err := exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", ps).Output()
 		if err != nil {
 			return "", false, nil

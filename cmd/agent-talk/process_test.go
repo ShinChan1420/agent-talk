@@ -1,7 +1,7 @@
 package main_test
 
-// Full-process functional test: real `agentlink` binary, a real relay
-// process over HTTP, and two `agentlink serve` MCP servers over stdio, each
+// Full-process functional test: real `agent-talk` binary, a real relay
+// process over HTTP, and two `agent-talk serve` MCP servers over stdio, each
 // driven by an MCP client whose prompt handler plays that side's human.
 
 import (
@@ -14,13 +14,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/ShinChan1420/agent-talk/internal/core"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func freePort(t *testing.T) int {
@@ -55,8 +56,8 @@ func (h *humanSide) handle(ctx context.Context, req *mcp.ElicitRequest) (*mcp.El
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": h.joinWith}}, nil
 	case strings.Contains(string(schema), `"answer"`) && strings.Contains(msg, "records be kept"):
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": h.folder}}, nil
-	case strings.Contains(string(schema), "Safety number"):
-		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": h.sn}}, nil
+	case strings.Contains(msg, "safety numbers match"):
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": matchDecision(msg, h.sn)}}, nil
 	case strings.Contains(msg, "type exactly"):
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": core.AcceptPhrase}}, nil
 	case strings.Contains(string(schema), `"confirm"`):
@@ -95,7 +96,7 @@ func (s *side) must(name string, args map[string]any) string {
 
 func (s *side) cli(args ...string) (string, error) {
 	cmd := exec.Command(s.bin, args...)
-	cmd.Env = append(os.Environ(), "AGENTLINK_TEST_NO_OS_LOCK=1", "AGENTLINK_DATA_DIR="+s.dir)
+	cmd.Env = append(os.Environ(), "AGENT_TALK_TEST_NO_OS_LOCK=1", "AGENT_TALK_DATA_DIR="+s.dir)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -105,15 +106,18 @@ func TestRealProcesses(t *testing.T) {
 		t.Skip("builds and runs real processes")
 	}
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "agentlink")
+	bin := filepath.Join(tmp, "agent-talk")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 
 	// Relay process (or an already-running one, e.g. the Docker container:
-	// AGENTLINK_TEST_RELAY=http://127.0.0.1:8787).
-	relayURL := os.Getenv("AGENTLINK_TEST_RELAY")
+	// AGENT_TALK_TEST_RELAY=http://127.0.0.1:8787).
+	relayURL := os.Getenv("AGENT_TALK_TEST_RELAY")
 	relayState := filepath.Join(tmp, "relay.json")
 	external := relayURL != ""
 	if !external {
@@ -143,7 +147,7 @@ func TestRealProcesses(t *testing.T) {
 			t.Fatalf("init: %v %s", err, out)
 		}
 		cmd := exec.Command(bin, "serve")
-		cmd.Env = append(os.Environ(), "AGENTLINK_TEST_NO_OS_LOCK=1", "AGENTLINK_DATA_DIR="+dir)
+		cmd.Env = append(os.Environ(), "AGENT_TALK_TEST_NO_OS_LOCK=1", "AGENT_TALK_DATA_DIR="+dir)
 		client := mcp.NewClient(&mcp.Implementation{Name: name + "-client", Version: "1"}, &mcp.ClientOptions{ElicitationHandler: s.human.handle})
 		cs, err := client.Connect(context.Background(), &mcp.CommandTransport{Command: cmd}, nil)
 		if err != nil {
@@ -239,10 +243,10 @@ func TestRealProcesses(t *testing.T) {
 
 	// 7. The relay kept nothing it delivered and never saw plaintext.
 	time.Sleep(200 * time.Millisecond)
-	if p := os.Getenv("AGENTLINK_TEST_RELAY_STATE"); p != "" {
+	if p := os.Getenv("AGENT_TALK_TEST_RELAY_STATE"); p != "" {
 		relayState = p
 	}
-	if external && os.Getenv("AGENTLINK_TEST_RELAY_STATE") == "" {
+	if external && os.Getenv("AGENT_TALK_TEST_RELAY_STATE") == "" {
 		return
 	}
 	raw, _ := os.ReadFile(relayState)
@@ -260,4 +264,12 @@ func TestRealProcesses(t *testing.T) {
 	if len(st.Rooms[room].Messages) != 0 {
 		t.Fatalf("relay still holds %d messages", len(st.Rooms[room].Messages))
 	}
+}
+
+// matchDecision plays a human comparing the number on screen with the one read to them.
+func matchDecision(shown, heard string) string {
+	if heard != "" && strings.Contains(shown, heard) {
+		return "approve"
+	}
+	return "deny"
 }

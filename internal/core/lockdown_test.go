@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func (d *dismissAt) AskFolder(context.Context, string, string) (string, bool, er
 	return "", false, nil
 }
 
-// transcriptText decrypts the record (as `agentlink transcript` would).
+// transcriptText decrypts the record (as `agent-talk transcript` would).
 func transcriptText(t *testing.T, a *core.Agent, room string) string {
 	recs, err := a.Store.ReadTranscript(room)
 	if err != nil {
@@ -234,9 +235,26 @@ func TestConfigCanOnlyTightenAndPolicyIsLocked(t *testing.T) {
 	if _, err := core.LoadConfig(bad); err == nil {
 		t.Fatal("non-allowlisted relay accepted")
 	}
-	// A policy file anyone can edit makes AgentLink refuse to start.
+	// A policy file anyone can edit makes Agent Talk refuse to start.
+	if runtime.GOOS == "windows" {
+		return // Windows uses ACLs, not mode bits: see TestWindowsPolicyACL.
+	}
 	os.Chmod(core.PolicyPath, 0o666)
 	if _, err := core.LoadConfig(cfgPath); err == nil || !strings.Contains(err.Error(), "REFUSING") {
 		t.Fatalf("writable policy accepted: %v", err)
+	}
+}
+
+func TestPolicyLeftAtOldPathRefusesToStart(t *testing.T) {
+	dir := t.TempDir()
+	oldP, oldL := core.PolicyPath, core.LegacyPolicyPath
+	defer func() { core.PolicyPath, core.LegacyPolicyPath = oldP, oldL }()
+	core.PolicyPath = filepath.Join(dir, "new", "policy.json")
+	core.LegacyPolicyPath = filepath.Join(dir, "policy.json")
+	os.WriteFile(core.LegacyPolicyPath, []byte(`{"incoming_threshold":"low"}`), 0o644)
+	cfg := filepath.Join(dir, "config.json")
+	os.WriteFile(cfg, []byte(`{"data_dir":"`+filepath.ToSlash(filepath.Join(dir, "d"))+`"}`), 0o600)
+	if _, err := core.LoadConfig(cfg); err == nil || !strings.Contains(err.Error(), "old AgentLink path") {
+		t.Fatalf("policy at the old path was ignored: %v", err)
 	}
 }
