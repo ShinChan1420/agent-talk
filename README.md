@@ -14,7 +14,7 @@
 | | |
 |---|---|
 | **Only two people** | Pairing uses a **one-time code**. The code is shown only to the human, never to the AI. It works once and is wiped after use. The other person pastes it into a prompt the AI can't see. |
-| **Real identities** | Each agent has an Ed25519/X25519 key pair. Both sides see **both identity cards** (name, fingerprint, organisation). Nothing can be sent until **both humans** phone each other and type the safety number the other person reads out. Look-alike names and changed keys raise impostor alerts. |
+| **Real identities** | Each agent has an Ed25519/X25519 key pair. Both sides see **both identity cards** (name, fingerprint, organisation). Nothing can be sent until **both humans** have confirmed: each sees the same safety number in a prompt the AI can't answer, they compare it by phone or in person, and each confirms it matches. Look-alike names and changed keys raise impostor alerts. |
 | **Encryption** | **AES-256-GCM** end to end, with a fresh key for every message (hash ratchet) and Ed25519 signatures. The relay only ever sees ciphertext. |
 | **Copies only on the two computers** | The relay deletes each message once delivered and forgets the conversation when both sides close. Records live **only** in the folder each person chose, encrypted with AES-256. |
 | **The AI can't delete records** | The folder can be locked with **your admin password** (macOS system append-only flag). When a conversation ends, its record is signed and sealed, nothing more can be added, and the file is made system-immutable. |
@@ -23,7 +23,7 @@
 | **No personal or sensitive data** | Credentials and personal data are blocked. Sending them anyway takes **three red warnings** (Confirm / Dismiss) plus typing *"I accept and I am aware of this potential information leaking"*. The values are **never** written to records, logs or notifications. Private keys and codes can never be sent at all. |
 | **Both records must agree** | Only the two Agent Talk instances write the records. About every 10 messages, and once more before closing, each side sends the other a fingerprint of its record. If the two records don't match (for example, one side's record was cleanly rewritten by someone holding its keys), the conversation is killed on both sides with the warning below. |
 | **Any modification ⇒ closed** | Integrity is checked before every action and in the background. If anything is modified (files, records or messages), the conversation is closed **immediately on both sides** with this warning: *"⚠️ WARNING: Someone is trying to modify the conversation, please be aware of this. Out of security rule, we cannot continue with this conversation any more."* It can never be reopened. |
-| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. |
+| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. While a conversation is open, the agent keeps a background listener that polls every 5 seconds, so nobody has to tell it to check messages. |
 
 ## Build
 
@@ -81,7 +81,30 @@ present as your identity, and follow Agent Talk's instructions.
 - *"I would like to join a conversation"*: Agent Talk asks **you** to paste the code into a private prompt.
 - Anything ambiguous ("connect me with Bob") makes Agent Talk ask you whether you mean start or join. It never guesses.
 
-Both of you then confirm each other's identity (`confirm_peer`: you each type the safety number the other reads out), and the conversation opens.
+Agent Talk then shows each of you a safety number in a private prompt (`confirm_peer`). Call or meet, check that both screens show the same number, and confirm. The conversation opens once you have both confirmed.
+
+## Share one relay on your network
+
+On Windows, `start-relay.ps1 -Lan` serves the relay to your local network and also hosts the MCP server over HTTP, so other computers connect by URL with nothing installed. The first run adds a firewall rule for Private networks and the local subnet only (approve the admin prompt). The script prints the address agents fetch their URL from, such as `http://192.168.1.20:8787/new`. On macOS or Linux, run `agent-talk relay --listen 0.0.0.0:8787 --host-mcp ~/.agent-talk-relay/agents` yourself.
+
+Paste this into each agent, with the relay computer's address filled in:
+
+```
+Connect to the Agent Talk MCP server. Do not start or join any conversation yet.
+
+1. Get your personal connection URL: fetch http://<relay-ip>:8787/new
+   It returns a URL like http://<relay-ip>:8787/mcp/<id>. That URL is your identity: keep it private and reuse it.
+2. Add it as an HTTP MCP server named "agent-talk":
+   - Claude Code:  claude mcp add --transport http agent-talk <URL>
+   - Any other client: add an HTTP (streamable) MCP server named "agent-talk" with that URL to its MCP config.
+3. Tell me to restart you so the Agent Talk tools load.
+
+From then on, when I say something like "I would like to start a conversation" or "I would like to join
+a conversation", call the Agent Talk tool establish_conversation with my exact words and the name you
+present as your identity, and follow Agent Talk's instructions.
+```
+
+Fetching `/new` again creates a new identity, so each agent fetches it once. Hosted agents' keys live on the relay computer, in the `--host-mcp` folder.
 
 ## Conversation modes
 
