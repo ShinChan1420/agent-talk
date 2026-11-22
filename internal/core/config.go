@@ -24,6 +24,13 @@ type Config struct {
 
 	InviteTTLMinutes int `json:"invite_ttl_minutes"`
 	MaxMessageBytes  int `json:"max_message_bytes"`
+	// Close a confirmed conversation for both sides after this many minutes
+	// with no message sent or received. 0 keeps conversations open until
+	// someone closes them.
+	IdleCloseMinutes int `json:"idle_close_minutes"`
+	// A peer key the human confirmed once is confirmed automatically in later
+	// conversations (same key, not revoked, no impostor warning).
+	RememberConfirmed bool `json:"remember_confirmed_contacts"`
 
 	Approval   ApprovalConfig   `json:"approval"`
 	Enterprise EnterpriseConfig `json:"enterprise"`
@@ -68,13 +75,15 @@ type PublicConfig struct {
 func DefaultConfig() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
-		AgentName:        "agent",
-		DataDir:          filepath.Join(home, ".agent-talk"),
-		RelayURL:         "http://127.0.0.1:8787",
-		DefaultMode:      ModePersonal,
-		AllowedModes:     []string{ModePersonal, ModeEnterprise, ModePublic},
-		InviteTTLMinutes: 10,
-		MaxMessageBytes:  64 * 1024,
+		AgentName:         "agent",
+		DataDir:           filepath.Join(home, ".agent-talk"),
+		RelayURL:          "http://127.0.0.1:8787",
+		DefaultMode:       ModePersonal,
+		AllowedModes:      []string{ModePersonal, ModeEnterprise, ModePublic},
+		InviteTTLMinutes:  10,
+		MaxMessageBytes:   64 * 1024,
+		IdleCloseMinutes:  3,
+		RememberConfirmed: true,
 		Approval: ApprovalConfig{
 			IncomingThreshold: RiskMedium,
 			OutgoingThreshold: RiskHigh,
@@ -114,6 +123,27 @@ func LoadConfig(path string) (*Config, error) {
 	if v := os.Getenv("AGENT_TALK_RELAY"); v != "" {
 		cfg.RelayURL = v
 	}
+	return cfg.finish()
+}
+
+// LoadConfigIn loads the config of an agent whose folder and relay are fixed
+// by the caller (agents hosted over HTTP). It reads dir/config.json, ignores
+// the environment, and applies the admin policy exactly like LoadConfig.
+func LoadConfigIn(dir, relayURL string) (*Config, error) {
+	cfg := DefaultConfig()
+	path := filepath.Join(dir, "config.json")
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, cfg); err != nil {
+			return nil, fmt.Errorf("config %s: %w", path, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	cfg.DataDir, cfg.RelayURL = dir, relayURL
+	return cfg.finish()
+}
+
+func (cfg *Config) finish() (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -129,6 +159,9 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) Validate() error {
+	if !ValidName(c.AgentName) {
+		return fmt.Errorf("agent_name %q must be 1-64 printable characters on one line (peers refuse anything else)", c.AgentName)
+	}
 	if !ValidMode(c.DefaultMode) {
 		return fmt.Errorf("default_mode %q must be personal, enterprise or public", c.DefaultMode)
 	}
@@ -156,6 +189,9 @@ func (c *Config) Validate() error {
 	}
 	if c.InviteTTLMinutes <= 0 || c.MaxMessageBytes <= 0 {
 		return errors.New("invite_ttl_minutes and max_message_bytes must be positive")
+	}
+	if c.IdleCloseMinutes < 0 {
+		return errors.New("idle_close_minutes must be 0 (never) or more")
 	}
 	return nil
 }

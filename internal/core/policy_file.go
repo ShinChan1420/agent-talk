@@ -44,6 +44,9 @@ type Policy struct {
 	RelayAllowlist       []string `json:"relay_allowlist,omitempty"`
 	MaxInviteTTLMinutes  int      `json:"max_invite_ttl_minutes,omitempty"`
 	DisableNotifyCommand bool     `json:"disable_notify_command,omitempty"`
+	// Make both humans compare safety numbers in every conversation, even
+	// with a key they confirmed before.
+	ConfirmEveryConversation bool `json:"confirm_every_conversation,omitempty"`
 }
 
 // LegacyPolicyPath is where the policy lived before the rename from AgentLink.
@@ -129,6 +132,9 @@ func (c *Config) applyPolicy(p *Policy) {
 	}
 	if p.DisableNotifyCommand {
 		c.Notify.Command = ""
+	}
+	if p.ConfirmEveryConversation {
+		c.RememberConfirmed = false
 	}
 }
 

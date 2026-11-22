@@ -36,8 +36,11 @@ Config-file form (Copilot `~/.copilot/mcp-config.json`, Gemini `~/.gemini/settin
 
 Restart the agent, then talk as in README.md → Quick start, step 3.
 
+On a computer with a desktop, Agent Talk asks you through system dialogs (macOS dialogs, `zenity` or `kdialog` on Linux, PowerShell windows on Windows) rather than prompts inside the AI client. It only does this when a decision is yours: the one-time code, the records folder, the safety number, approvals, sensitive data and closing. An AI with shell access could answer its own client's prompts, but it can't click these.
+
 ## Troubleshooting
 
 - **"relay not healthy"**: the relay isn't running. Start the relay (`start-relay.command` on macOS, `./start-relay.sh` on Linux, `start-relay.bat` on Windows) and check the window says ✅.
 - **No Agent Talk tools after registering**: restart the agent (or run `/mcp` in it to check the server is listed).
 - **"BLOCKED: no private way…"**: your client can't show Agent Talk's prompts and no desktop dialog is available. Run the agent in a normal desktop session.
+- **"another `agent-talk serve` (pid N) is already running"**: only one AI client can use a data folder at a time. Close the other client, or give each agent its own `--data-dir`.

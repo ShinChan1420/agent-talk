@@ -123,25 +123,26 @@ func (n *SystemNotifier) deliver(ev Event) {
 			if n.Cfg.Sound {
 				script += ` sound name "` + osaEscape(sound) + `"`
 			}
-			_ = exec.CommandContext(ctx, "osascript", "-e", script).Run()
-		} else if n.Cfg.Sound {
-			_ = exec.CommandContext(ctx, "afplay", "/System/Library/Sounds/"+sound+".aiff").Run()
+			_ = exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script).Run()
+		} else if n.Cfg.Sound && fileExists("/usr/bin/afplay") {
+			_ = exec.CommandContext(ctx, "/usr/bin/afplay", "/System/Library/Sounds/"+safeSound(sound)+".aiff").Run()
 		}
 	case "linux":
-		if n.Cfg.Desktop {
+		if bin := trustedBin("notify-send"); n.Cfg.Desktop && bin != "" {
 			urg := "normal"
 			if ev.Urgent {
 				urg = "critical"
 			}
-			_ = exec.CommandContext(ctx, "notify-send", "-a", "Agent Talk", "-u", urg, title+": "+ev.Title, msg).Run()
+			// notify-send bodies are markup on most desktops.
+			_ = exec.CommandContext(ctx, bin, "-a", "Agent Talk", "-u", urg, "--", clean(title+": "+ev.Title), htmlEscape(clean(msg))).Run()
 		}
 		if n.Cfg.Sound {
 			name := "message"
 			if ev.Urgent {
 				name = "dialog-warning"
 			}
-			if exec.CommandContext(ctx, "canberra-gtk-play", "-i", name).Run() != nil &&
-				exec.CommandContext(ctx, "paplay", "/usr/share/sounds/freedesktop/stereo/"+name+".oga").Run() != nil {
+			if runTrusted(ctx, "canberra-gtk-play", "-i", name) != nil &&
+				runTrusted(ctx, "paplay", "/usr/share/sounds/freedesktop/stereo/"+name+".oga") != nil {
 				if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
 					tty.Write([]byte("\a"))
 					tty.Close()
@@ -159,10 +160,11 @@ func (n *SystemNotifier) deliver(ev Event) {
 		}
 		if n.Cfg.Desktop {
 			ps.WriteString(`Add-Type -AssemblyName System.Windows.Forms;$n=New-Object System.Windows.Forms.NotifyIcon;$n.Icon=[System.Drawing.SystemIcons]::Information;$n.Visible=$true;`)
-			ps.WriteString(`$n.ShowBalloonTip(10000,'` + psEscape(title+": "+ev.Title) + `','` + psEscape(msg) + `',[System.Windows.Forms.ToolTipIcon]::Info);Start-Sleep -Seconds 6;$n.Dispose()`)
+			// Peer text goes in through $env:AT_*, never into the script.
+			ps.WriteString(`$n.ShowBalloonTip(10000,$env:AT_TITLE,$env:AT_DETAIL,[System.Windows.Forms.ToolTipIcon]::Info);Start-Sleep -Seconds 6;$n.Dispose()`)
 		}
-		if ps.Len() > 0 {
-			_ = exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps.String()).Run()
+		if bin := powershellBin(); ps.Len() > 0 && bin != "" {
+			_ = psCmd(ctx, bin, ps.String(), "TITLE", clean(title+": "+ev.Title), "DETAIL", clean(msg)).Run()
 		}
 	}
 }
@@ -198,7 +200,24 @@ func osaEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(clean(s))
 }
 
-func psEscape(s string) string { return strings.ReplaceAll(clean(s), "'", "''") }
+// runTrusted runs a system tool found only in fixed system directories.
+func runTrusted(ctx context.Context, name string, args ...string) error {
+	bin := trustedBin(name)
+	if bin == "" {
+		return exec.ErrNotFound
+	}
+	return exec.CommandContext(ctx, bin, args...).Run()
+}
+
+// safeSound keeps a configured sound name to a plain file name.
+func safeSound(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r < 0x20 {
+			return -1
+		}
+		return r
+	}, strings.ReplaceAll(s, "..", ""))
+}
 
 // MultiNotifier fans out to several notifiers.
 type MultiNotifier []Notifier

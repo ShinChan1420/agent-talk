@@ -21,6 +21,13 @@ import (
 // Only a confirmed match counts. The agent then sends a signed, encrypted
 // confirmation. The conversation opens only when both confirmations exist;
 // until then every other message is rejected on both ends.
+//
+// A key is confirmed once. The safety number depends only on the two signing
+// keys, so when the same key pairs again, nothing new needs comparing: if the
+// human already confirmed that exact key (not revoked, no impostor warning),
+// Agent Talk confirms automatically. Turn this off with
+// "remember_confirmed_contacts": false, or for everyone with the admin
+// policy's "confirm_every_conversation".
 
 type confirmBody struct {
 	SafetyNumber  string `json:"safety_number"`
@@ -84,6 +91,12 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 		a.mu.Unlock()
 		return nil, errors.New("not paired yet")
 	}
+	if c.Status == StatusAwaitingConfirmation && c.PeerVerified && !confirmSent(c) {
+		// Confirmed earlier, but telling the peer failed: send it now.
+		defer a.mu.Unlock()
+		return a.sendConfirm(ctx, c, "your user confirmed "+c.PeerName+" by matching safety number "+c.SafetyNumber+" (resent)",
+			"human confirmed both screens show the same safety number")
+	}
 	if c.Status == "active" || c.PeerVerified {
 		a.mu.Unlock()
 		return &ConfirmResult{Confirmed: true, PeerConfirmed: c.PeerConfirmed, Status: c.Status, Message: "already confirmed"}, nil
@@ -143,24 +156,44 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 	ct.Verified, ct.VerifiedAt, ct.VerifiedBy, ct.NameConflict = true, time.Now().UTC().Format(time.RFC3339), "human (matching safety numbers)", ""
 	_ = a.Store.SaveContacts(contacts)
 	c.PeerVerified, c.PeerWarning = true, ""
+	_ = a.Store.SaveConversation(c)
+	return a.sendConfirm(ctx, c, "your user confirmed "+c.PeerName+" ("+FormatFingerprint(fp)+") by matching safety number "+c.SafetyNumber,
+		"human confirmed both screens show the same safety number")
+}
 
-	// Tell the peer, signed and encrypted.
+// confirmSent reports whether our confirmation already reached the relay.
+func confirmSent(c *Conversation) bool {
+	for _, r := range c.Requests {
+		if r.Direction == "out" && r.Kind == KindConfirm {
+			return true
+		}
+	}
+	return false
+}
+
+// sendConfirm tells the peer, signed and encrypted, that our human confirmed
+// them, and opens the conversation if they have confirmed us too. If sending
+// fails it is retried by confirm_peer and by the background poll. Caller
+// holds mu; c.PeerVerified is already set and saved.
+func (a *Agent) sendConfirm(ctx context.Context, c *Conversation, note, method string) (*ConfirmResult, error) {
+	pk, _ := UnB64(c.PeerSignPK)
+	fp := Fingerprint(pk)
 	body, _ := json.Marshal(confirmBody{SafetyNumber: c.SafetyNumber, ConfirmerFP: a.Fingerprint(), ConfirmedFP: fp,
-		ConfirmedAt: time.Now().UTC().Format(time.RFC3339), Method: "human confirmed both screens show the same safety number", ConfirmerName: a.ID.Name})
+		ConfirmedAt: time.Now().UTC().Format(time.RFC3339), Method: method, ConfirmerName: a.ID.Name})
 	env := Envelope{V: 1, ID: B64(RandomBytes(12)), Kind: KindConfirm, Body: string(body), SentAt: time.Now().UTC().Format(time.RFC3339), SenderName: a.ID.Name}
 	plain, _ := json.Marshal(env)
 	seq, sig, ct2, err := a.sealAndPost(ctx, c, plain)
 	if err != nil {
 		_ = a.Store.SaveConversation(c)
-		return nil, fmt.Errorf("confirmed locally, but sending the confirmation failed (call confirm_peer again to resend): %w", err)
+		return nil, fmt.Errorf("confirmed locally, but telling the other side failed; Agent Talk retries in the background (or call confirm_peer again): %w", err)
 	}
 	c.Requests[env.ID] = &RequestState{Direction: "out", Status: "sent", Kind: KindConfirm}
 	if c.PeerConfirmed {
 		c.Status = "active"
+		c.LastActivity = time.Now().UnixMilli()
 	}
 	_ = a.Store.SaveConversation(c)
-	a.record(c, Record{Event: "confirmed", Direction: "out", MessageID: env.ID, Kind: KindConfirm, Seq: seq, SenderSig: sig, CTSHA256: hex.EncodeToString(sha(ct2)),
-		Note: "your user confirmed " + c.PeerName + " (" + FormatFingerprint(fp) + ") by matching safety number " + c.SafetyNumber})
+	a.record(c, Record{Event: "confirmed", Direction: "out", MessageID: env.ID, Kind: KindConfirm, Seq: seq, SenderSig: sig, CTSHA256: hex.EncodeToString(sha(ct2)), Note: note})
 	res := &ConfirmResult{Confirmed: true, PeerConfirmed: c.PeerConfirmed, Status: c.Status}
 	if c.Status == "active" {
 		res.Message = "Both humans have confirmed. The conversation is open."
@@ -169,6 +202,41 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 		res.Message = "Confirmed on your side. Waiting for the other person's human to confirm."
 	}
 	return res, nil
+}
+
+// rememberedConfirm reports when our human confirmed this exact peer key, if
+// it may be reused for this conversation. Caller holds mu.
+func (a *Agent) rememberedConfirm(c *Conversation) (string, bool) {
+	if !a.Cfg.RememberConfirmed || c.PeerWarning != "" || c.PeerSignPK == "" {
+		return "", false
+	}
+	pk, _ := UnB64(c.PeerSignPK)
+	contacts, _ := a.Store.LoadContacts()
+	ct := contacts[Fingerprint(pk)]
+	if ct == nil || !ct.Verified || ct.Revoked || ct.NameConflict != "" || ct.SignPK != c.PeerSignPK || a.isRevoked(c.PeerSignPK, contacts) {
+		return "", false
+	}
+	day := ct.VerifiedAt
+	if len(day) >= 10 {
+		day = day[:10]
+	}
+	return day, true
+}
+
+// autoConfirm confirms a freshly paired peer whose exact key our human
+// confirmed before. Caller holds mu.
+func (a *Agent) autoConfirm(ctx context.Context, c *Conversation) {
+	day, ok := a.rememberedConfirm(c)
+	if !ok || c.Status != StatusAwaitingConfirmation {
+		return
+	}
+	c.PeerVerified = true
+	_ = a.Store.SaveConversation(c)
+	pk, _ := UnB64(c.PeerSignPK)
+	if _, err := a.sendConfirm(ctx, c, "confirmed automatically: your user confirmed this exact key ("+FormatFingerprint(Fingerprint(pk))+") on "+day,
+		"human confirmed this key in an earlier conversation ("+day+")"); err != nil {
+		a.warn(c.RoomID + ": " + err.Error())
+	}
 }
 
 // receiveConfirm handles the peer's confirmation. Caller holds mu.
@@ -192,6 +260,7 @@ func (a *Agent) receiveConfirm(c *Conversation, env *Envelope, m StoredMessage) 
 	in := &Incoming{ConversationID: c.RoomID, MessageID: env.ID, From: c.PeerName, DeclaredKind: KindConfirm, InferredKind: KindConfirm, TreatAs: KindConfirm, SentAt: env.SentAt, Status: "info"}
 	if c.PeerVerified {
 		c.Status = "active"
+		c.LastActivity = time.Now().UnixMilli()
 		in.Body = c.PeerName + "'s human confirmed your identity. Both sides have confirmed: the conversation is open."
 		a.notify(Event{Kind: EvPaired, Title: "Conversation with " + c.PeerName + " is open", Message: "Both humans confirmed identities.", ConversationID: c.RoomID})
 		a.record(c, Record{Event: "opened", Note: "both humans confirmed identities; conversation open"})

@@ -85,6 +85,11 @@ func main() {
 	case "serve":
 		err = withAgent(args, func(a *core.Agent, _ []string) error {
 			log.SetOutput(os.Stderr) // stdout belongs to MCP
+			unlock, err := core.LockDataDir(a.Cfg.DataDir)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			a.Notify = core.NewSystemNotifier(a.Cfg.Notify)
 			return mcpserver.Serve(ctx, a)
 		})

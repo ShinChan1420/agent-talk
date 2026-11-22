@@ -236,3 +236,69 @@ func FuzzRelayHandler(f *testing.F) {
 		}
 	})
 }
+
+// Rooms nobody uses any more are forgotten, with their metadata.
+func TestRelayForgetsIdleRooms(t *testing.T) {
+	oldIdle, oldSweep := relay.RoomIdleTTL, relay.SweepInterval
+	relay.RoomIdleTTL, relay.SweepInterval = time.Second, 0
+	defer func() { relay.RoomIdleTTL, relay.SweepInterval = oldIdle, oldSweep }()
+	ts := newRelay(t, relay.Options{})
+	host, _, room, _ := setupRoom(t, ts.URL)
+	if c := raw(t, ts.URL, "GET", "/v1/rooms/"+room+"/messages", nil, host, nil); c != 200 {
+		t.Fatalf("fresh room: %d", c)
+	}
+	time.Sleep(2100 * time.Millisecond)
+	if c := raw(t, ts.URL, "GET", "/v1/rooms/"+room+"/messages", nil, host, nil); c != 404 {
+		t.Fatalf("room idle past RoomIdleTTL still served: %d", c)
+	}
+}
+
+// A join the host never answered goes away with its invite, so the joiner
+// is told (404) instead of waiting forever.
+func TestRelayDropsUnansweredJoins(t *testing.T) {
+	old := relay.SweepInterval
+	relay.SweepInterval = 0
+	defer func() { relay.SweepInterval = old }()
+	ts := newRelay(t, relay.Options{})
+	host, joiner := key(), key()
+	tok := []byte("join-token-0123456789-abcdefghij")
+	inv := core.InviteCreate{InviteID: core.B64(core.RandomBytes(8)), JoinTokenHash: core.JoinTokenHash(tok), HostSignPK: pub(host),
+		Mode: "personal", MaxJoins: 1, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	raw(t, ts.URL, "POST", "/v1/invites", js(inv), host, nil)
+	room := core.B64(core.RandomBytes(16))
+	jr := core.JoinRequest{RoomID: room, JoinToken: core.B64(tok), JoinerSignPK: pub(joiner), Hello: "sealed"}
+	raw(t, ts.URL, "POST", "/v1/invites/"+inv.InviteID+"/join", js(jr), joiner, nil)
+	if c := raw(t, ts.URL, "GET", "/v1/rooms/"+room+"/hello", nil, joiner, nil); c != 425 {
+		t.Fatalf("waiting joiner: %d", c)
+	}
+	raw(t, ts.URL, "DELETE", "/v1/invites/"+inv.InviteID, nil, host, nil)
+	if c := raw(t, ts.URL, "GET", "/v1/rooms/"+room+"/hello", nil, joiner, nil); c != 404 {
+		t.Fatalf("join on a revoked invite still pending: %d", c)
+	}
+}
+
+func TestRelayInviteCaps(t *testing.T) {
+	create := func(base string, sk ed25519.PrivateKey) int {
+		inv := core.InviteCreate{InviteID: core.B64(core.RandomBytes(8)), JoinTokenHash: "h", HostSignPK: pub(sk),
+			Mode: "personal", MaxJoins: 1, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		return raw(t, base, "POST", "/v1/invites", js(inv), sk, nil)
+	}
+	ts := newRelay(t, relay.Options{MaxInvitesPerKey: 2})
+	k := key()
+	if create(ts.URL, k) != 200 || create(ts.URL, k) != 200 {
+		t.Fatal("invites under the cap refused")
+	}
+	if c := create(ts.URL, k); c != 429 {
+		t.Fatalf("third live invite for one key: %d", c)
+	}
+	// Fresh keys are free, so the address is limited too.
+	ts = newRelay(t, relay.Options{InvitesPerIPPerHour: 3})
+	for i := 0; i < 3; i++ {
+		if c := create(ts.URL, key()); c != 200 {
+			t.Fatalf("invite %d: %d", i, c)
+		}
+	}
+	if c := create(ts.URL, key()); c != 429 {
+		t.Fatalf("fourth invite from one address with a new key: %d", c)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,11 @@ type Agent struct {
 
 	pendingPairs []PairEvent // accepted in the background, not yet reported
 	pendingWarns []string
+	warnSeen     map[string]time.Time // last time each warning was queued (see warn)
+	droppedWarns int
+
+	cmu      sync.Mutex
+	changeCh chan struct{} // closed when something new is queued for the agent
 
 	vmu      sync.Mutex
 	verified map[string]verifiedStat // records known to be exactly as Agent Talk left them
@@ -104,6 +110,14 @@ func OpenAgent(cfg *Config) (*Agent, error) {
 	}
 	id.Name = cfg.AgentName
 	st.MacKey = StateKey(id)
+	for _, k := range id.RetiredRecordsKeys {
+		st.OldMacKeys = append(st.OldMacKeys, StateKey(&Identity{RecordsKey: k}))
+	}
+	if id.ResealFrom != nil { // a rotation stopped half way: finish it
+		if err := finishReseal(st, id, st.identityStorage(cfg.Identity.Storage)); err != nil {
+			return nil, fmt.Errorf("finishing the identity rotation: %w", err)
+		}
+	}
 	if sc, err := st.LoadStorage(); err == nil {
 		st.RecordsDir = sc.RecordsDir
 	}
@@ -168,19 +182,23 @@ func (a *Agent) record(c *Conversation, r Record) {
 // ---------- hellos ----------
 
 type Hello struct {
-	V               int      `json:"v"`
-	Role            string   `json:"role"`
-	Name            string   `json:"name"`
-	SignPK          string   `json:"sign_pk"`
-	DHPK            string   `json:"dh_pk"`
-	EphPK           string   `json:"eph_pk"`
-	Mode            string   `json:"mode"`
-	InviteID        string   `json:"invite_id"`
-	RoomID          string   `json:"room_id"`
-	JoinerHelloHash string   `json:"joiner_hello_hash,omitempty"`
-	Cert            *OrgCert `json:"cert,omitempty"`
-	Time            int64    `json:"time"`
-	Sig             string   `json:"sig,omitempty"`
+	V               int    `json:"v"`
+	Role            string `json:"role"`
+	Name            string `json:"name"`
+	SignPK          string `json:"sign_pk"`
+	DHPK            string `json:"dh_pk"`
+	EphPK           string `json:"eph_pk"`
+	Mode            string `json:"mode"`
+	InviteID        string `json:"invite_id"`
+	RoomID          string `json:"room_id"`
+	JoinerHelloHash string `json:"joiner_hello_hash,omitempty"`
+	// KDF is the session key schedule. 2 = the four DH values plus a key
+	// derived from the one-time code's pair key. Required: an older peer
+	// would derive different keys and every message would fail.
+	KDF  int      `json:"kdf,omitempty"`
+	Cert *OrgCert `json:"cert,omitempty"`
+	Time int64    `json:"time"`
+	Sig  string   `json:"sig,omitempty"`
 }
 
 func helloSigBytes(h Hello) []byte {
@@ -196,7 +214,7 @@ func helloAAD(invite, room, role string) []byte {
 func (a *Agent) makeHello(role, mode, invite, room string, eph *ecdh.PrivateKey, joinerHash string, withCert bool) ([]byte, error) {
 	h := Hello{V: 1, Role: role, Name: a.ID.Name, SignPK: B64(a.ID.SignPK), DHPK: B64(a.ID.DHPK.Bytes()),
 		EphPK: B64(eph.PublicKey().Bytes()), Mode: mode, InviteID: invite, RoomID: room,
-		JoinerHelloHash: joinerHash, Time: time.Now().Unix()}
+		JoinerHelloHash: joinerHash, KDF: SessionKDF, Time: time.Now().Unix()}
 	if withCert {
 		h.Cert = a.Cert
 	}
@@ -238,6 +256,17 @@ func openHello(key []byte, sealed, invite, room, role string) ([]byte, *Hello, e
 	if h.V != 1 || h.Role != role || h.InviteID != invite || h.RoomID != room {
 		return nil, nil, errors.New("hello does not belong to this invite/room")
 	}
+	// The peer's name ends up in dialogs, notifications and records, so it
+	// gets the same rules as our own name.
+	if !ValidName(h.Name) {
+		return nil, nil, errors.New("hello has an invalid name (must be 1-64 printable characters on one line)")
+	}
+	if isPlaceholderName(h.Name) {
+		return nil, nil, errors.New("the other agent did not say who it is (no name); ask them to set their name and pair again")
+	}
+	if h.KDF != SessionKDF {
+		return nil, nil, errors.New("the other agent runs an older version of Agent Talk that does not bind the conversation to the one-time code; ask them to update, then pair again")
+	}
 	return plain, &h, nil
 }
 
@@ -257,9 +286,24 @@ func sha(b ...[]byte) []byte {
 	return h.Sum(nil)
 }
 
-// deriveSession computes the chain keys. Both sides feed the four DH values
-// in the same (host-perspective) order.
-func (a *Agent) deriveSession(c *Conversation, eph *ecdh.PrivateKey, peer *Hello, plainJ, plainH []byte) error {
+// SessionKDF is the session key schedule this version speaks (see Hello.KDF).
+const SessionKDF = 2
+
+// sessionPSK is the pre-shared key both sides mix into the session: derived
+// from the pair key, which only the two people who exchanged the one-time
+// code can compute. The relay never sees it.
+func sessionPSK(pairKey []byte) []byte {
+	return HKDF(pairKey, []byte("agent-talk"), "agent-talk/session-psk/v1", 32)
+}
+
+// deriveSession computes the chain keys from the four DH values (fed in the
+// same host-perspective order on both sides) AND the pair key of the
+// one-time code, so reading the conversation takes both the X25519 secrets
+// and the code.
+func (a *Agent) deriveSession(c *Conversation, eph *ecdh.PrivateKey, peer *Hello, plainJ, plainH, pairKey []byte) error {
+	if len(pairKey) != 32 {
+		return errors.New("missing pair key: the conversation must be bound to the one-time code")
+	}
 	peerS, err1 := parseX(peer.DHPK)
 	peerE, err2 := parseX(peer.EphPK)
 	if err := errors.Join(err1, err2); err != nil {
@@ -286,9 +330,11 @@ func (a *Agent) deriveSession(c *Conversation, eph *ecdh.PrivateKey, peer *Hello
 	if err != nil {
 		return err
 	}
-	ikm := append(append(append(append([]byte{}, parts[0]...), parts[1]...), parts[2]...), parts[3]...)
+	psk := sessionPSK(pairKey)
+	ikm := append(append(append(append(append([]byte{}, parts[0]...), parts[1]...), parts[2]...), parts[3]...), psk...)
+	Wipe(psk)
 	th := sha(plainJ, plainH)
-	root := HKDF(ikm, th, "agent-talk/root/v1|"+c.RoomID, 32)
+	root := HKDF(ikm, th, "agent-talk/root/v2|"+c.RoomID, 32)
 	h2j := HKDF(root, th, "agent-talk/chain/h2j", 32)
 	j2h := HKDF(root, th, "agent-talk/chain/j2h", 32)
 	if c.Role == "host" {
@@ -399,6 +445,9 @@ func (a *Agent) askIfBusy(ctx context.Context, ap Approver, what string) error {
 // CreateInviteFor optionally binds the invite to one known contact
 // (fingerprint or exact contact name): anyone else holding the code is refused.
 func (a *Agent) CreateInviteFor(ctx context.Context, ap Approver, mode, label string, maxJoins int, forContact string) (*Invite, error) {
+	if !a.Named() {
+		return nil, ErrNoName
+	}
 	if err := a.requireStorage(); err != nil {
 		return nil, err
 	}
@@ -463,6 +512,7 @@ func (a *Agent) CreateInviteFor(ctx context.Context, ap Approver, mode, label st
 		return nil, err
 	}
 	inv.Code = code.String() // handed out once, to be shown only to the human
+	a.signal()               // a pairing started: the watcher checks for joins more often
 	return inv, nil
 }
 
@@ -508,11 +558,16 @@ func (a *Agent) eventFor(c *Conversation) PairEvent {
 		e.PeerOrg = c.PeerCert.OrgID
 	}
 	e.Warning = c.PeerWarning
+	_, remembered := a.rememberedConfirm(c)
 	switch {
 	case c.Status == StatusAwaitingConfirmation && !c.PeerVerified:
 		e.Next = "NO MESSAGES CAN BE EXCHANGED YET. Show your user both identities above, then call confirm_peer now. Your user sees the safety number, phones (or meets) the other person and confirms both screens match. The other side must do the same."
+	case c.Status == StatusAwaitingConfirmation && remembered:
+		e.Next = "Your user confirmed this exact key in an earlier conversation, so it was confirmed automatically. Tell your user who joined. Keep listening: the conversation opens when the other side confirms too (automatically if they confirmed you before)."
 	case c.Status == StatusAwaitingConfirmation:
 		e.Next = "Your user confirmed. Keep listening: check_messages will report when the other side's user confirms."
+	case c.Status == "active" && remembered:
+		e.Next = "Both people confirmed these exact keys in an earlier conversation, so the conversation is already open. Tell your user who you are connected to."
 	}
 	return e
 }
@@ -536,12 +591,33 @@ func (a *Agent) processInvites(ctx context.Context) ([]PairEvent, []string) {
 			continue
 		}
 		for _, pj := range joins {
-			if _, err := a.Store.LoadConversation(pj.RoomID); err == nil {
+			if _, err := a.Store.LoadConversation(pj.RoomID); err == nil || slices.Contains(inv.Rejected, pj.RoomID) {
 				continue
 			}
 			c, err := a.acceptJoin(ctx, inv, code, pj)
+			var rj *rejectErr
+			if errors.As(err, &rj) {
+				// Refused for good: remember it so it is not retried (and the
+				// human not alerted again) on every poll, and close the room
+				// so the joiner is told instead of waiting.
+				inv.Rejected = append(inv.Rejected, pj.RoomID)
+				msg := "rejected a join attempt on invite " + inv.InviteID + ": " + rj.Error()
+				if inv.Mode != ModePublic {
+					// Whoever joined had the code: it is no longer only with the intended person.
+					inv.Revoked, inv.CodeSealed = true, ""
+					_ = a.relay(code.RelayURL).RevokeInvite(ctx, inv.InviteID)
+					msg += ". Someone other than the intended person had the code, so the invite was revoked; create a new one."
+				}
+				_ = a.Store.SaveInvite(inv)
+				_ = a.relay(code.RelayURL).CloseRoom(ctx, pj.RoomID, 0)
+				warns = append(warns, msg)
+				if inv.Revoked {
+					break
+				}
+				continue
+			}
 			if err != nil {
-				warns = append(warns, "rejected a join attempt on invite "+inv.InviteID+": "+err.Error())
+				warns = append(warns, "could not accept a join on invite "+inv.InviteID+" yet (will retry): "+err.Error())
 				continue
 			}
 			inv.Rooms = append(inv.Rooms, c.RoomID)
@@ -555,32 +631,40 @@ func (a *Agent) processInvites(ctx context.Context) ([]PairEvent, []string) {
 	return events, warns
 }
 
+// rejectErr is a join refused for good (as opposed to a network error).
+type rejectErr struct{ err error }
+
+func (r *rejectErr) Error() string { return r.err.Error() }
+func (r *rejectErr) Unwrap() error { return r.err }
+
+func reject(err error) error { return &rejectErr{err} }
+
 func (a *Agent) acceptJoin(ctx context.Context, inv *Invite, code *InviteCode, pj PendingJoin) (*Conversation, error) {
 	pk := code.PairKey()
 	defer Wipe(pk)
 	plainJ, hj, err := openHello(pk, pj.Hello, inv.InviteID, pj.RoomID, "joiner")
 	if err != nil {
-		return nil, err
+		return nil, reject(err)
 	}
 	if hj.SignPK != pj.JoinerSignPK {
-		return nil, errors.New("joiner key does not match relay record")
+		return nil, reject(errors.New("joiner key does not match relay record"))
 	}
 	if hj.Mode != inv.Mode {
-		return nil, errors.New("joiner used a different conversation mode")
+		return nil, reject(errors.New("joiner used a different conversation mode"))
 	}
 	if err := a.checkPeerCert(inv.Mode, hj); err != nil {
-		return nil, err
+		return nil, reject(err)
 	}
 	contacts, _ := a.Store.LoadContacts()
 	if a.isRevoked(hj.SignPK, contacts) {
 		a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Revoked key tried to join", Message: hj.Name + " uses a key you revoked."})
-		return nil, errors.New("joiner uses a revoked key")
+		return nil, reject(errors.New("joiner uses a revoked key"))
 	}
 	if inv.ExpectedPeer != "" {
 		jpk, _ := UnB64(hj.SignPK)
 		if Fingerprint(jpk) != inv.ExpectedPeer {
 			a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Wrong agent used your invite", Message: hj.Name + " is not the contact this invite was for. Your code may have leaked."})
-			return nil, errors.New("this invite is reserved for another contact")
+			return nil, reject(errors.New("this invite is reserved for another contact"))
 		}
 	}
 	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -597,8 +681,8 @@ func (a *Agent) acceptJoin(ctx context.Context, inv *Invite, code *InviteCode, p
 	}
 	c := &Conversation{RoomID: pj.RoomID, Mode: inv.Mode, Role: "host", InviteID: inv.InviteID, RelayURL: code.RelayURL,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339), Requests: map[string]*RequestState{}}
-	if err := a.deriveSession(c, eph, hj, plainJ, plainH); err != nil {
-		return nil, err
+	if err := a.deriveSession(c, eph, hj, plainJ, plainH, pk); err != nil {
+		return nil, reject(err)
 	}
 	if err := a.relay(c.RelayURL).PostHello(ctx, c.RoomID, sealed); err != nil {
 		return nil, err
@@ -610,12 +694,16 @@ func (a *Agent) acceptJoin(ctx context.Context, inv *Invite, code *InviteCode, p
 	}
 	a.notify(Event{Kind: EvPaired, Title: c.PeerName + " joined", Message: fmt.Sprintf("%s conversation. Safety number %s", c.Mode, c.SafetyNumber), ConversationID: c.RoomID})
 	a.record(c, Record{Event: "paired", From: c.PeerName, Note: fmt.Sprintf("%s conversation established as host with %s (fingerprint %s). Safety number %s.", c.Mode, c.PeerName, a.eventFor(c).PeerID, c.SafetyNumber)})
+	a.autoConfirm(ctx, c)
 	return c, nil
 }
 
 // ---------- joining ----------
 
 func (a *Agent) Join(ctx context.Context, ap Approver, codeStr string, wait time.Duration) (*Conversation, error) {
+	if !a.Named() {
+		return nil, ErrNoName
+	}
 	if err := a.requireStorage(); err != nil {
 		return nil, err
 	}
@@ -680,6 +768,7 @@ func (a *Agent) Join(ctx context.Context, ap Approver, codeStr string, wait time
 		return nil, err
 	}
 	a.mu.Unlock()
+	a.signal() // a pairing started: the watcher checks for the host's answer more often
 
 	deadline := time.Now().Add(wait)
 	for {
@@ -705,15 +794,26 @@ func (a *Agent) finalizeJoin(ctx context.Context, c *Conversation) (bool, error)
 	}
 	sealed, err := a.relay(c.RelayURL).GetHello(ctx, c.RoomID)
 	var re *RelayError
-	if errors.As(err, &re) && (re.Status == 404 || re.Status == 425) {
-		return false, nil
+	if errors.As(err, &re) && re.Status == 425 {
+		return false, nil // the host has not answered yet
+	}
+	if errors.As(err, &re) && (re.Status == 404 || re.Status == 410) {
+		// The host refused this join, or the invite expired or was revoked
+		// and the relay dropped the room. It will never complete.
+		msg := "the host did not accept this join (they declined it, or the invite expired or was revoked). Ask them for a new code."
+		c.Status = "closed"
+		c.PendingPairKey, c.PendingEphSK, c.PendingHello, c.PendingHostFP = "", "", "", ""
+		_ = a.Store.SaveConversation(c)
+		a.notify(Event{Kind: EvSecurity, Title: "Join did not complete", Message: msg, ConversationID: c.RoomID})
+		_ = a.relay(c.RelayURL).CloseRoom(ctx, c.RoomID, 0)
+		return false, errors.New(c.RoomID + ": " + msg)
 	}
 	if err != nil {
 		return false, err
 	}
 	pk, _ := UnB64(c.PendingPairKey)
+	defer Wipe(pk) // also needed for the session key below
 	plainH, hh, err := openHello(pk, sealed, c.InviteID, c.RoomID, "host")
-	Wipe(pk)
 	fail := func(msg string) (bool, error) {
 		a.notify(Event{Kind: EvSecurity, Title: "Pairing aborted", Message: msg, Urgent: true, ConversationID: c.RoomID})
 		a.record(c, Record{Event: "security", Note: msg})
@@ -750,7 +850,7 @@ func (a *Agent) finalizeJoin(ctx context.Context, c *Conversation) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if err := a.deriveSession(c, eph, hh, plainJ, plainH); err != nil {
+	if err := a.deriveSession(c, eph, hh, plainJ, plainH, pk); err != nil {
 		return false, err
 	}
 	c.PendingPairKey, c.PendingEphSK, c.PendingHello, c.PendingHostFP = "", "", "", ""
@@ -761,6 +861,7 @@ func (a *Agent) finalizeJoin(ctx context.Context, c *Conversation) (bool, error)
 	}
 	a.notify(Event{Kind: EvPaired, Title: "Connected to " + c.PeerName, Message: fmt.Sprintf("%s conversation. Safety number %s", c.Mode, c.SafetyNumber), ConversationID: c.RoomID})
 	a.record(c, Record{Event: "paired", From: c.PeerName, Note: fmt.Sprintf("%s conversation established as joiner with %s (fingerprint %s, matches invite code). Safety number %s.", c.Mode, c.PeerName, a.eventFor(c).PeerID, c.SafetyNumber)})
+	a.autoConfirm(ctx, c)
 	return true, nil
 }
 
@@ -786,6 +887,9 @@ func (a *Agent) authorize(ctx context.Context, ap Approver, title, detail string
 	}
 	return d, nil
 }
+
+// Excerpt cuts s to at most n bytes on a character boundary.
+func Excerpt(s string, n int) string { return excerpt(s, n) }
 
 func excerpt(s string, n int) string {
 	if len(s) <= n {
@@ -930,13 +1034,10 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 			return nil, err
 		}
 		consented = true
-		a.record(c, Record{Event: "sensitive_consent", Direction: "out", Note: "the user passed 3 warnings and typed the acceptance sentence to share: " + strings.Join(labels, ", ") + " (values not recorded)"})
-		if c2, err := a.Store.LoadConversation(c.RoomID); err == nil {
-			c = c2
-			if in.InReplyTo != "" {
-				replyTo = c.Requests[in.InReplyTo]
-			}
+		if c, err = a.reloadForSend(c.RoomID, in.InReplyTo, &replyTo); err != nil {
+			return nil, err
 		}
+		a.record(c, Record{Event: "sensitive_consent", Direction: "out", Note: "the user passed 3 warnings and typed the acceptance sentence to share: " + strings.Join(labels, ", ") + " (values not recorded)"})
 	}
 	risk := AssessRisk(allText)
 	res := &SendResult{Risk: risk, Note: inherited}
@@ -946,8 +1047,15 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 	if !consented && RiskAtLeast(risk.Level, a.Cfg.outgoingFor(c)) {
 		detail := fmt.Sprintf("Outgoing %s to %s (%s conversation), risk %s: %s\n\nSubject: %s\n\n%s",
 			in.Kind, c.PeerName, c.Mode, risk.Level, strings.Join(risk.Reasons, "; "), in.Subject, excerpt(in.Body, 1500))
+		// Never hold the agent lock while a person decides: polling,
+		// listeners and other tools must keep working meanwhile.
+		a.mu.Unlock()
 		d, err := a.authorize(ctx, ap, "Send a "+risk.Level+"-risk message to "+c.PeerName+"?", detail)
+		a.mu.Lock()
 		if err != nil {
+			return nil, err
+		}
+		if c, err = a.reloadForSend(c.RoomID, in.InReplyTo, &replyTo); err != nil {
 			return nil, err
 		}
 		if d.Decision != "approved" {
@@ -998,6 +1106,23 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 	return res, nil
 }
 
+// reloadForSend re-reads the conversation after the lock was released for a
+// human decision: it may have been closed, or the request answered, meanwhile.
+// Caller holds mu.
+func (a *Agent) reloadForSend(room, inReplyTo string, replyTo **RequestState) (*Conversation, error) {
+	c, err := a.activeConv(room)
+	if err != nil {
+		return nil, fmt.Errorf("the conversation changed while your user was deciding: %w", err)
+	}
+	if inReplyTo != "" {
+		*replyTo = c.Requests[inReplyTo]
+		if *replyTo == nil {
+			return nil, errors.New("the message this replies to is gone")
+		}
+	}
+	return c, nil
+}
+
 // sealAndPost encrypts one envelope with the next ratchet key and posts it.
 // The ratchet is advanced and saved BEFORE sending so a key is never reused.
 // Caller holds mu.
@@ -1006,6 +1131,7 @@ func (a *Agent) sealAndPost(ctx context.Context, c *Conversation, plain []byte) 
 	mk, next := ChainStep(ck)
 	seq := c.SendSeq
 	c.SendCK, c.SendSeq = B64(next), seq+1
+	c.LastActivity = time.Now().UnixMilli()
 	Wipe(ck)
 	if err := a.Store.SaveConversation(c); err != nil {
 		return 0, "", nil, err
@@ -1326,16 +1452,22 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 		}
 		msg := "TAMPER DETECTED: " + t + " was changed outside Agent Talk and is being ignored. Something on this computer edited Agent Talk's files."
 		a.mu.Lock()
-		a.pendingWarns = append(a.pendingWarns, msg)
+		a.warn(msg)
 		a.mu.Unlock()
 		a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Agent Talk files were tampered with", Message: msg})
 	}
 	a.mu.Lock()
 	ev, warns := a.processInvites(ctx)
 	a.pendingPairs = append(a.pendingPairs, ev...)
-	a.pendingWarns = append(a.pendingWarns, warns...)
+	if len(ev) > 0 {
+		a.signal()
+	}
+	for _, w := range warns {
+		a.warn(w)
+	}
 	convs, _ := a.Store.ListConversations()
 	a.mu.Unlock()
+	var idle []*Conversation
 
 	for _, c := range convs {
 		if conversationID != "" && c.RoomID != conversationID {
@@ -1347,9 +1479,10 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 			if err == nil && c2.Status == "awaiting_host" {
 				done, err := a.finalizeJoin(ctx, c2)
 				if err != nil {
-					a.pendingWarns = append(a.pendingWarns, err.Error())
+					a.warn(err.Error())
 				} else if done {
 					a.pendingPairs = append(a.pendingPairs, a.eventFor(c2))
+					a.signal()
 				}
 				c = c2
 			}
@@ -1357,6 +1490,15 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 		}
 		if c.Status != "active" && c.Status != StatusAwaitingConfirmation {
 			continue
+		}
+		if c.Status == StatusAwaitingConfirmation && c.PeerVerified && !confirmSent(c) {
+			// Our confirmation never reached the relay (network error): retry.
+			a.mu.Lock()
+			if cur, err := a.Store.LoadConversation(c.RoomID); err == nil && cur.Status == StatusAwaitingConfirmation && cur.PeerVerified && !confirmSent(cur) {
+				_, _ = a.sendConfirm(ctx, cur, "your user's confirmation of "+cur.PeerName+" (resent after a network error)", "human confirmed this peer")
+				c.Cursor = cur.Cursor
+			}
+			a.mu.Unlock()
 		}
 		mr, err := a.relay(c.RelayURL).GetMessages(ctx, c.RoomID, c.Cursor, waitSec)
 		if err != nil {
@@ -1366,16 +1508,17 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 				// The relay forgot this room (restarted with its state wiped); it can never resume.
 				if cur, lerr := a.Store.LoadConversation(c.RoomID); lerr == nil && cur.Status != "closed" {
 					a.finalize(cur, "The relay no longer has this conversation (it was restarted or wiped).")
-					a.pendingWarns = append(a.pendingWarns, c.RoomID+": the relay no longer has this conversation, so it was closed. Start a new one.")
+					a.warn(c.RoomID + ": the relay no longer has this conversation, so it was closed. Start a new one.")
 				}
 			} else {
-				a.pendingWarns = append(a.pendingWarns, c.RoomID+": "+err.Error())
+				a.warn(c.RoomID + ": " + err.Error())
 			}
 			a.mu.Unlock()
 			continue
 		}
 		a.mu.Lock()
 		cur, err := a.Store.LoadConversation(c.RoomID)
+		queued := false
 		if err == nil {
 			for _, m := range mr.Messages {
 				if m.Index <= cur.Cursor {
@@ -1386,6 +1529,7 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 					continue // our own message echoed back
 				}
 				in, err := a.processMessage(cur, m)
+				cur.LastActivity = time.Now().UnixMilli()
 				if err != nil {
 					// A tampered, forged, replayed or out-of-protocol message:
 					// the conversation is closed immediately.
@@ -1399,6 +1543,7 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 				}
 				if box, err := a.sealInbox(cur.RoomID, in); err == nil {
 					cur.Inbox = append(cur.Inbox, box)
+					queued = true
 				}
 			}
 			if mr.Closed && cur.Status != "closed" {
@@ -1410,16 +1555,125 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 					a.mu.Unlock()
 					a.warnTamper(cur.RoomID, "reported by "+cur.PeerName+"'s side")
 					a.mu.Lock()
+				} else if mr.ClosedReason == "idle" {
+					a.record(cur, Record{Event: "closed", Note: "closed because nobody sent a message for a while (idle timeout)"})
+					a.finalize(cur, "The conversation ended (idle timeout).")
+					a.warn(fmt.Sprintf("The conversation with %s (%s) was closed because nobody sent a message for a while. Start a new one to talk again.", cur.PeerName, cur.RoomID))
 				} else {
 					a.record(cur, Record{Event: "closed", Note: "the peer closed the conversation"})
 					a.finalize(cur, "The conversation ended.")
 				}
 				_ = a.relay(cur.RelayURL).CloseRoom(ctx, cur.RoomID, cur.Cursor) // ack + let the relay forget
 			}
+			if a.idleExpired(cur) {
+				idle = append(idle, cur)
+			}
 			_ = a.Store.SaveConversation(cur)
 		}
 		a.mu.Unlock()
+		if queued {
+			a.signal()
+		}
 	}
+	for _, c := range idle {
+		a.closeIdle(ctx, c)
+	}
+}
+
+// idleExpired reports whether an open conversation has had no message for
+// idle_close_minutes. A request still waiting on a person or being worked
+// on (needs approval, open, approved, awaiting the peer, peer needs input)
+// keeps it open. Caller holds mu.
+func (a *Agent) idleExpired(c *Conversation) bool {
+	limit := a.Cfg.IdleCloseMinutes
+	if limit <= 0 || c.Status != "active" {
+		return false
+	}
+	if c.LastActivity == 0 { // opened before this rule existed: start counting now
+		c.LastActivity = time.Now().UnixMilli()
+		return false
+	}
+	if len(c.Inbox) > 0 {
+		return false // messages the agent has not seen yet
+	}
+	for _, r := range c.Requests {
+		switch r.Status {
+		case StatusNeedsApproval, StatusOpen, StatusApproved, StatusAwaitingPeer, StatusInputNeeded:
+			return false
+		}
+	}
+	return time.Since(time.UnixMilli(c.LastActivity)) >= time.Duration(limit)*idleUnit
+}
+
+// idleUnit is one "minute" of idle_close_minutes (tests shorten it).
+var idleUnit = time.Minute
+
+// closeIdle shuts an idle conversation down for both sides.
+func (a *Agent) closeIdle(ctx context.Context, c *Conversation) {
+	why := fmt.Sprintf("closed after %d minute(s) with no messages", a.Cfg.IdleCloseMinutes)
+	if err := a.closeWith(ctx, c.RoomID, why); err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.warn(fmt.Sprintf("The conversation with %s (%s) was %s (idle_close_minutes). Start a new one to talk again.", c.PeerName, c.RoomID, why))
+	a.mu.Unlock()
+	a.notify(Event{Kind: EvNote, Title: "Conversation with " + c.PeerName + " closed", Message: "It was " + why + ".", ConversationID: c.RoomID})
+}
+
+// Changed returns a channel that is closed the next time something is
+// queued for the agent (a message, a new conversation or a warning) or a
+// pairing starts. Waiters re-check after it fires.
+func (a *Agent) Changed() <-chan struct{} { return a.changed() }
+
+func (a *Agent) changed() <-chan struct{} {
+	a.cmu.Lock()
+	defer a.cmu.Unlock()
+	if a.changeCh == nil {
+		a.changeCh = make(chan struct{})
+	}
+	return a.changeCh
+}
+
+func (a *Agent) signal() {
+	a.cmu.Lock()
+	defer a.cmu.Unlock()
+	if a.changeCh != nil {
+		close(a.changeCh)
+		a.changeCh = nil
+	}
+}
+
+// WarnRepeatAfter: the same warning is queued at most once in this window.
+var WarnRepeatAfter = 10 * time.Minute
+
+const (
+	maxQueuedWarns   = 200
+	MaxWarningsShown = 20
+)
+
+// warn queues a warning for the agent. The same text again within
+// WarnRepeatAfter is dropped, so a relay that is down does not wake the
+// listener every few seconds or flood check_messages. Caller holds mu.
+func (a *Agent) warn(msg string) {
+	now := time.Now()
+	if a.warnSeen == nil {
+		a.warnSeen = map[string]time.Time{}
+	}
+	for k, t := range a.warnSeen {
+		if now.Sub(t) >= WarnRepeatAfter {
+			delete(a.warnSeen, k)
+		}
+	}
+	if _, seen := a.warnSeen[msg]; seen {
+		return
+	}
+	a.warnSeen[msg] = now
+	if len(a.pendingWarns) >= maxQueuedWarns {
+		a.pendingWarns = a.pendingWarns[1:]
+		a.droppedWarns++
+	}
+	a.pendingWarns = append(a.pendingWarns, msg)
+	a.signal()
 }
 
 // drain returns (and clears) everything not yet shown to the agent.
@@ -1436,7 +1690,16 @@ func (a *Agent) drain(conversationID string) *CheckResult {
 		}
 	}
 	a.pendingPairs = keepPairs
-	res.Warnings, a.pendingWarns = a.pendingWarns, nil
+	n := min(len(a.pendingWarns), MaxWarningsShown)
+	res.Warnings = append([]string(nil), a.pendingWarns[:n]...)
+	a.pendingWarns = a.pendingWarns[n:]
+	if len(a.pendingWarns) > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("(%d more warning(s) waiting: call check_messages again)", len(a.pendingWarns)))
+	}
+	if a.droppedWarns > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("(%d older warning(s) were dropped because too many piled up)", a.droppedWarns))
+		a.droppedWarns = 0
+	}
 	convs, _ := a.Store.ListConversations()
 	used := 0
 	for _, c := range convs {
@@ -1488,6 +1751,32 @@ func (a *Agent) Poll(ctx context.Context) { a.poll(ctx, "", 0) }
 // Pending polls once and counts what check_messages would hand over, without taking it.
 func (a *Agent) Pending(ctx context.Context) int {
 	a.poll(ctx, "", 0)
+	return a.queued()
+}
+
+// WaitPending is Pending as a long poll: it returns as soon as something is
+// queued (the background watcher fills the queue), or after wait with 0.
+func (a *Agent) WaitPending(ctx context.Context, wait time.Duration) int {
+	n := a.Pending(ctx)
+	deadline := time.After(wait)
+	for n == 0 {
+		ch := a.changed() // take the channel before counting, so no change is missed
+		if n = a.queued(); n > 0 {
+			break
+		}
+		select {
+		case <-ch:
+		case <-deadline:
+			return a.queued()
+		case <-ctx.Done():
+			return a.queued()
+		}
+		n = a.queued()
+	}
+	return n
+}
+
+func (a *Agent) queued() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	n := len(a.pendingPairs) + len(a.pendingWarns)
@@ -1496,6 +1785,38 @@ func (a *Agent) Pending(ctx context.Context) int {
 		n += len(c.Inbox)
 	}
 	return n
+}
+
+// Rooms reports the conversations that exchange messages (confirmed or
+// awaiting confirmation) and whether a pairing is in progress (a live invite
+// or a join waiting for the host), for the background watcher.
+func (a *Agent) Rooms() (open []string, pairing bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	convs, _ := a.Store.ListConversations()
+	for _, c := range convs {
+		switch c.Status {
+		case "active", StatusAwaitingConfirmation:
+			if _, q := a.Store.Quarantined(c.RoomID); !q {
+				open = append(open, c.RoomID)
+			}
+		case "awaiting_host":
+			pairing = true
+		}
+	}
+	invs, _ := a.Store.ListInvites()
+	for _, inv := range invs {
+		if !inv.Revoked && time.Now().Unix() < inv.ExpiresAt && len(inv.Rooms) < inv.MaxJoins {
+			pairing = true
+		}
+	}
+	return open, pairing
+}
+
+// PollRoom long-polls one conversation: it returns as soon as the relay has
+// something for it, or after wait.
+func (a *Agent) PollRoom(ctx context.Context, room string, wait time.Duration) {
+	a.poll(ctx, room, max(0, min(int(wait.Seconds()), 55)))
 }
 
 // Check pairs pending conversations and returns new messages.
@@ -1507,16 +1828,20 @@ func (a *Agent) Check(ctx context.Context, conversationID string, wait time.Dura
 		if conversationID != "" && wait > 0 {
 			ws = max(0, min(int(time.Until(deadline).Seconds()), 55))
 		}
+		ch := a.changed()
 		a.poll(ctx, conversationID, ws)
 		res := a.drain(conversationID)
 		if len(res.Messages) > 0 || len(res.NewConversations) > 0 || len(res.Warnings) > 0 || wait <= 0 || time.Now().After(deadline) {
 			return res, nil
 		}
 		if conversationID == "" || ws == 0 {
+			// The background watcher long-polls every conversation and
+			// signals as soon as something arrives; the timer is a fallback.
 			select {
 			case <-ctx.Done():
 				return res, nil
-			case <-time.After(2 * time.Second):
+			case <-ch:
+			case <-time.After(min(5*time.Second, max(time.Until(deadline), 10*time.Millisecond))):
 			}
 		}
 	}
@@ -1572,10 +1897,23 @@ func (a *Agent) Review(ctx context.Context, ap Approver, in ReviewInput) (string
 		}
 		detail := fmt.Sprintf("%s (%s conversation, safety number %s) asks your agent to do the following. Risk %s %v.\n\n%s",
 			c.PeerName, c.Mode, c.SafetyNumber, st.Risk, AssessRisk(body).Reasons, body)
+		// Let polling and other tools run while the person decides.
+		a.mu.Unlock()
 		d, err = a.authorize(ctx, ap, "Allow your agent to carry out "+c.PeerName+"'s request?", detail)
+		a.mu.Lock()
 		if err != nil {
 			a.mu.Unlock()
 			return "", err
+		}
+		// Re-read: the conversation may have closed, or the request been
+		// decided elsewhere (e.g. `agent-talk approve`), meanwhile.
+		if c, err = a.activeConv(in.ConversationID); err != nil {
+			a.mu.Unlock()
+			return "", fmt.Errorf("the conversation changed while your user was deciding: %w", err)
+		}
+		if st = c.Requests[in.MessageID]; st == nil || (st.Status != StatusNeedsApproval && st.Status != StatusOpen) {
+			a.mu.Unlock()
+			return "", errors.New("the request was already decided while your user was deciding")
 		}
 	case "decline":
 		d = &Decision{Decision: "declined", By: "agent", Reason: in.Reason} // declining is always safe
@@ -1609,21 +1947,36 @@ func (a *Agent) Review(ctx context.Context, ap Approver, in ReviewInput) (string
 
 // ---------- misc ----------
 
-func (a *Agent) Close(ctx context.Context, id string) error {
+func (a *Agent) Close(ctx context.Context, id string) error { return a.closeWith(ctx, id, "") }
+
+// closeWith closes for both sides; why ("" or e.g. "closed after 3 minute(s)
+// with no messages") goes into the record.
+func (a *Agent) closeWith(ctx context.Context, id, why string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c, err := a.Store.LoadConversation(id)
 	if err != nil {
 		return err
 	}
+	if c.Status == "closed" {
+		return nil
+	}
 	if c.Status == "active" {
 		_ = a.sendAlignment(ctx, c) // final cross-check before the record is sealed
 	}
-	_ = a.relay(c.RelayURL).CloseRoom(ctx, id, c.Cursor)
+	reason := ""
+	if why != "" {
+		reason = "idle"
+	}
+	_ = a.relay(c.RelayURL).CloseRoomFor(ctx, id, c.Cursor, reason)
 	c.Status = "closed"
 	c.SendCK, c.RecvCK, c.Skipped = "", "", nil // destroy keys
 	_ = a.Store.SaveConversation(c)
-	a.record(c, Record{Event: "closed", Note: "closed by " + a.ID.Name + "; session keys destroyed"})
+	note := "closed by " + a.ID.Name + "; session keys destroyed"
+	if why != "" {
+		note = why + "; session keys destroyed"
+	}
+	a.record(c, Record{Event: "closed", Note: note})
 	a.finalize(c, "The conversation ended.")
 	return nil
 }
@@ -1684,8 +2037,23 @@ func (h *Hello) SignWith(sk ed25519.PrivateKey) {
 	h.Sig = B64(ed25519.Sign(sk, helloSigBytes(*h)))
 }
 
-func (a *Agent) inboxKey() []byte {
-	return HKDF(a.Store.MacKey, []byte("agent-talk"), "agent-talk/inbox/v1", 32)
+func (a *Agent) inboxKey() []byte { return inboxKeyFrom(a.Store.MacKey) }
+
+func inboxKeyFrom(mac []byte) []byte {
+	return HKDF(mac, []byte("agent-talk"), "agent-talk/inbox/v1", 32)
+}
+
+// openWithOld opens with the current key, then with keys from before an
+// identity rotation (the entry itself sits in a file sealed by the new key).
+func (a *Agent) openWithOld(derive func([]byte) []byte, nonce, ct, aad []byte) ([]byte, error) {
+	pt, err := Open(derive(a.Store.MacKey), nonce, ct, aad)
+	for _, old := range a.Store.OldMacKeys {
+		if err == nil {
+			break
+		}
+		pt, err = Open(derive(old), nonce, ct, aad)
+	}
+	return pt, err
 }
 
 func (a *Agent) sealInbox(room string, in *Incoming) (string, error) {
@@ -1708,15 +2076,17 @@ func (a *Agent) openInbox(room, box string) (Incoming, error) {
 	if errors.Join(err1, err2) != nil {
 		return in, errors.New("corrupt inbox entry")
 	}
-	pt, err := Open(a.inboxKey(), nonce, ct, []byte("inbox|"+room))
+	pt, err := a.openWithOld(inboxKeyFrom, nonce, ct, []byte("inbox|"+room))
 	if err != nil {
 		return in, err
 	}
 	return in, json.Unmarshal(pt, &in)
 }
 
-func (a *Agent) codeKey() []byte {
-	return HKDF(a.Store.MacKey, []byte("agent-talk"), "agent-talk/invite-code/v1", 32)
+func (a *Agent) codeKey() []byte { return codeKeyFrom(a.Store.MacKey) }
+
+func codeKeyFrom(mac []byte) []byte {
+	return HKDF(mac, []byte("agent-talk"), "agent-talk/invite-code/v1", 32)
 }
 
 func (a *Agent) sealCode(inv *Invite, code string) error {
@@ -1738,7 +2108,7 @@ func (a *Agent) openCode(inv *Invite) string {
 	if errors.Join(err1, err2) != nil {
 		return ""
 	}
-	pt, err := Open(a.codeKey(), nonce, ct, []byte("invite|"+inv.InviteID))
+	pt, err := a.openWithOld(codeKeyFrom, nonce, ct, []byte("invite|"+inv.InviteID))
 	if err != nil {
 		return ""
 	}

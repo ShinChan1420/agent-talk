@@ -30,6 +30,11 @@ type Store struct {
 	// heads). It is derived from the identity key, so anything that edits
 	// those files without the key is detected.
 	MacKey []byte
+	// OldMacKeys come from retired records keys. They only READ records
+	// written before an identity rotation; nothing new is sealed with them.
+	OldMacKeys [][]byte
+	// resealMac is the previous state key while a rotation is unfinished.
+	resealMac []byte
 
 	tmu      sync.Mutex
 	Tampered []string
@@ -67,8 +72,10 @@ type sealedFile struct {
 	CT    string `json:"c"`
 }
 
-func (s *Store) stateKey() []byte {
-	return HKDF(s.MacKey, []byte("agent-talk"), "agent-talk/state-aes256/v1", 32)
+func (s *Store) stateKey() []byte { return stateKeyFrom(s.MacKey) }
+
+func stateKeyFrom(mac []byte) []byte {
+	return HKDF(mac, []byte("agent-talk"), "agent-talk/state-aes256/v1", 32)
 }
 
 func (s *Store) writeSealed(name string, v any) error {
@@ -103,6 +110,9 @@ func (s *Store) readSealed(name string, v any) error {
 		return fmt.Errorf("%w: %s", ErrTampered, name)
 	}
 	pt, err := Open(s.stateKey(), nonce, ct, []byte("agent-talk/state/v2|"+name))
+	if err != nil && s.resealMac != nil {
+		pt, err = Open(stateKeyFrom(s.resealMac), nonce, ct, []byte("agent-talk/state/v2|"+name))
+	}
 	if err != nil {
 		s.noteTamper(name)
 		return fmt.Errorf("%w: %s", ErrTampered, name)
@@ -164,20 +174,24 @@ func safeID(id string) error {
 // ---------- identity ----------
 
 type identityFile struct {
-	RecordsKey string `json:"records_key,omitempty"`
-	Name       string `json:"name"`
-	Storage    string `json:"storage,omitempty"` // "" / file | keychain
-	Account    string `json:"keychain_account,omitempty"`
-	SignPK     string `json:"sign_pk,omitempty"` // public, for checking the keychain copy
-	SignSeed   string `json:"sign_seed,omitempty"`
-	DHSK       string `json:"dh_sk,omitempty"`
-	Created    string `json:"created"`
+	RecordsKey string   `json:"records_key,omitempty"`
+	Retired    []string `json:"retired_records_keys,omitempty"`
+	ResealFrom string   `json:"reseal_from,omitempty"`
+	Name       string   `json:"name"`
+	Storage    string   `json:"storage,omitempty"` // "" / file | keychain
+	Account    string   `json:"keychain_account,omitempty"`
+	SignPK     string   `json:"sign_pk,omitempty"` // public, for checking the keychain copy
+	SignSeed   string   `json:"sign_seed,omitempty"`
+	DHSK       string   `json:"dh_sk,omitempty"`
+	Created    string   `json:"created"`
 }
 
 type identitySecret struct {
-	SignSeed   string `json:"s"`
-	DHSK       string `json:"d"`
-	RecordsKey string `json:"r"`
+	SignSeed   string   `json:"s"`
+	DHSK       string   `json:"d"`
+	RecordsKey string   `json:"r"`
+	Retired    []string `json:"o,omitempty"`
+	ResealFrom string   `json:"f,omitempty"`
 }
 
 func identityFromSecrets(name, created, seedB64, dhB64 string) (*Identity, error) {
@@ -199,7 +213,7 @@ func (s *Store) LoadIdentity() (*Identity, *identityFile, error) {
 	if err := readJSON(s.path("identity.json"), &f); err != nil {
 		return nil, nil, err
 	}
-	seed, dh, rk := f.SignSeed, f.DHSK, f.RecordsKey
+	seed, dh, rk, retired, from := f.SignSeed, f.DHSK, f.RecordsKey, f.Retired, f.ResealFrom
 	if f.Storage == "keychain" {
 		raw, err := keychainGet(f.Account)
 		if err != nil {
@@ -210,7 +224,7 @@ func (s *Store) LoadIdentity() (*Identity, *identityFile, error) {
 		if err != nil || json.Unmarshal(js, &sec) != nil {
 			return nil, nil, errors.New("keychain identity is corrupt")
 		}
-		seed, dh, rk = sec.SignSeed, sec.DHSK, sec.RecordsKey
+		seed, dh, rk, retired, from = sec.SignSeed, sec.DHSK, sec.RecordsKey, sec.Retired, sec.ResealFrom
 	}
 	id, err := identityFromSecrets(f.Name, f.Created, seed, dh)
 	if err != nil {
@@ -222,6 +236,14 @@ func (s *Store) LoadIdentity() (*Identity, *identityFile, error) {
 			return nil, nil, err
 		}
 	}
+	for _, r := range retired {
+		if k, err := UnB64(r); err == nil && len(k) == 32 {
+			id.RetiredRecordsKeys = append(id.RetiredRecordsKeys, k)
+		}
+	}
+	if k, err := UnB64(from); err == nil && len(k) == 32 {
+		id.ResealFrom = k
+	}
 	if f.SignPK != "" && f.SignPK != B64(id.SignPK) {
 		return nil, nil, errors.New("SECURITY: the stored private key does not match the recorded identity (identity.json or the keychain item was replaced)")
 	}
@@ -232,11 +254,20 @@ func (s *Store) LoadIdentity() (*Identity, *identityFile, error) {
 // identity.json keeps only public data.
 func (s *Store) SaveIdentity(id *Identity, storage string) error {
 	f := identityFile{Name: id.Name, SignPK: B64(id.SignPK), Created: id.Created, Storage: storage}
+	var retired []string
+	for _, k := range id.RetiredRecordsKeys {
+		retired = append(retired, B64(k))
+	}
+	from := ""
+	if id.ResealFrom != nil {
+		from = B64(id.ResealFrom)
+	}
 	switch storage {
 	case "", "file":
 		f.Storage, f.SignSeed, f.DHSK, f.RecordsKey = "file", B64(id.SignSK.Seed()), B64(id.DHSK.Bytes()), B64(id.RecordsKey)
+		f.Retired, f.ResealFrom = retired, from
 	case "keychain":
-		js, _ := json.Marshal(identitySecret{SignSeed: B64(id.SignSK.Seed()), DHSK: B64(id.DHSK.Bytes()), RecordsKey: B64(id.RecordsKey)})
+		js, _ := json.Marshal(identitySecret{SignSeed: B64(id.SignSK.Seed()), DHSK: B64(id.DHSK.Bytes()), RecordsKey: B64(id.RecordsKey), Retired: retired, ResealFrom: from})
 		f.Account = keychainAccount(s.Dir)
 		if err := keychainSet(f.Account, B64(js)); err != nil {
 			return err
@@ -245,6 +276,19 @@ func (s *Store) SaveIdentity(id *Identity, storage string) error {
 		return fmt.Errorf("identity.storage must be file or keychain")
 	}
 	return writeJSONAtomic(s.path("identity.json"), f)
+}
+
+// identityStorage is where the private keys live now ("file" or "keychain"),
+// read from identity.json without touching the keychain.
+func (s *Store) identityStorage(def string) string {
+	var f identityFile
+	if readJSON(s.path("identity.json"), &f) == nil && f.Storage != "" {
+		return f.Storage
+	}
+	if def == "" {
+		return "file"
+	}
+	return def
 }
 
 func (s *Store) LoadOrCreateIdentity(name string) (*Identity, bool, error) {
@@ -283,6 +327,8 @@ type Invite struct {
 	Revoked   bool     `json:"revoked"`
 	// If set, only this contact (fingerprint) may join.
 	ExpectedPeer string `json:"expected_peer,omitempty"`
+	// Join attempts (room ids) refused for good; never retried or reported again.
+	Rejected []string `json:"rejected,omitempty"`
 }
 
 func (s *Store) SaveInvite(inv *Invite) error {
@@ -372,6 +418,8 @@ type Conversation struct {
 	// polling, drained by check_messages). Each entry is encrypted with a
 	// key derived from the identity, so nothing sits on disk in plaintext.
 	Inbox []string `json:"inbox,omitempty"`
+	// Unix milliseconds of the last message sent or received (idle_close_minutes).
+	LastActivity int64 `json:"last_activity_ms,omitempty"`
 }
 
 func (s *Store) SaveConversation(c *Conversation) error {
@@ -468,8 +516,10 @@ type encLine struct {
 	CT    string `json:"c"`
 }
 
-func (s *Store) recordsKey() []byte {
-	return HKDF(s.MacKey, []byte("agent-talk"), "agent-talk/records-aes256/v1", 32)
+func (s *Store) recordsKey() []byte { return recordsKeyFrom(s.MacKey) }
+
+func recordsKeyFrom(mac []byte) []byte {
+	return HKDF(mac, []byte("agent-talk"), "agent-talk/records-aes256/v1", 32)
 }
 
 func recAAD(id string, i int) []byte { return []byte(fmt.Sprintf("agent-talk/record/v1|%s|%d", id, i)) }
@@ -504,6 +554,12 @@ func (s *Store) ReadTranscript(id string) ([]Record, error) {
 			return out, fmt.Errorf("%w: record line %d is corrupt", ErrTampered, i+1)
 		}
 		pt, err := Open(key, nonce, ct, recAAD(id, el.I))
+		for _, old := range s.OldMacKeys { // written before an identity rotation
+			if err == nil {
+				break
+			}
+			pt, err = Open(recordsKeyFrom(old), nonce, ct, recAAD(id, el.I))
+		}
 		if err != nil {
 			return out, fmt.Errorf("%w: record line %d was modified", ErrTampered, i+1)
 		}
@@ -634,37 +690,32 @@ func VerifyTranscript(recs []Record) error {
 	return nil
 }
 
-// Reseal re-signs every sealed state file with a new key (identity rotation).
-func (s *Store) Reseal(newKey []byte) error {
-	type item struct {
-		name string
-		data json.RawMessage
-	}
-	var items []item
+// ResealAll re-encrypts every sealed state file under the current MacKey.
+// During an unfinished rotation readSealed still accepts the previous key, so
+// this can be run again after a crash until it completes.
+func (s *Store) ResealAll() error {
+	var names []string
 	for _, dir := range []string{"conversations", "invites", "transcripts"} {
 		ents, _ := os.ReadDir(s.path(dir))
 		for _, e := range ents {
-			n := e.Name()
-			if !(strings.HasSuffix(n, ".json") || strings.HasSuffix(n, ".head")) {
-				continue
+			if n := e.Name(); strings.HasSuffix(n, ".json") || strings.HasSuffix(n, ".head") {
+				names = append(names, filepath.Join(dir, n))
 			}
-			var raw json.RawMessage
-			if err := s.readSealed(filepath.Join(dir, n), &raw); err != nil {
-				return err
-			}
-			items = append(items, item{filepath.Join(dir, n), raw})
 		}
 	}
-	var contacts json.RawMessage
-	hasContacts := s.readSealed("contacts.json", &contacts) == nil
-	s.MacKey = newKey
-	for _, it := range items {
-		if err := s.writeSealed(it.name, it.data); err != nil {
+	for _, n := range []string{"contacts.json", "storage.json", "quarantine.json"} {
+		if _, err := os.Stat(s.path(n)); err == nil {
+			names = append(names, n)
+		}
+	}
+	for _, n := range names {
+		var raw json.RawMessage
+		if err := s.readSealed(n, &raw); err != nil {
 			return err
 		}
-	}
-	if hasContacts {
-		return s.writeSealed("contacts.json", contacts)
+		if err := s.writeSealed(n, raw); err != nil {
+			return err
+		}
 	}
 	return nil
 }

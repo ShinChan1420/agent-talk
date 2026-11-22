@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,7 +27,13 @@ import (
 // a restarted client would stay locked out by its own stale session.
 var SessionIdle = 5 * time.Minute
 
-var hostedID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+// hostedID: 32 hex (ids from before signing; accepted only if the folder
+// exists) or 32 hex plus a 16-hex tag signed with the host key.
+var hostedID = regexp.MustCompile(`^[0-9a-f]{32}([0-9a-f]{16})?$`)
+
+// NewAgentsPerHour caps how many new hosted agents one client address can
+// create, so nobody can fill the host's disk or goroutines with agents.
+var NewAgentsPerHour = 20
 
 // safeHost guards the Host header: it ends up inside a shell command the agent runs.
 var safeHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
@@ -39,8 +47,8 @@ type hosted struct {
 // Host serves Agent Talk over MCP Streamable HTTP, so agents connect by URL
 // with nothing installed. GET /new hands out a fresh URL /mcp/<id>; each id
 // is one agent whose keys and records live in root/<id> on THIS machine.
-// GET /pending/<token> lets that agent's 5-second background listener see
-// whether anything is waiting; the token is a keyed hash of the id, so tool
+// GET /pending/<token>?wait=55 lets that agent's background listener wait
+// until anything is waiting; the token is a keyed hash of the id, so tool
 // output never shows the id that authorises /mcp/.
 func Host(ctx context.Context, root, relayURL string) http.Handler {
 	// Approvals must reach the connecting person through their own client, never this screen.
@@ -51,8 +59,15 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 		m.Write([]byte(id))
 		return hex.EncodeToString(m.Sum(nil))[:32]
 	}
+	tag := func(rnd string) string {
+		m := hmac.New(sha256.New, key)
+		m.Write([]byte("agent-id|" + rnd))
+		return hex.EncodeToString(m.Sum(nil))[:16]
+	}
+	signed := func(id string) bool { return len(id) == 48 && hmac.Equal([]byte(tag(id[:32])), []byte(id[32:])) }
 	var mu sync.Mutex
 	agents := map[string]*hosted{}
+	created := &perIP{max: NewAgentsPerHour, window: time.Hour}
 	load := func(id string, r *http.Request) *hosted {
 		if !hostedID.MatchString(id) || !safeHost.MatchString(r.Host) {
 			return nil
@@ -62,8 +77,23 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 		if h, ok := agents[id]; ok {
 			return h
 		}
-		cfg := core.DefaultConfig()
-		cfg.DataDir, cfg.RelayURL = filepath.Join(root, id), relayURL
+		dir := filepath.Join(root, id)
+		if _, err := os.Stat(dir); err != nil {
+			// A new agent: only for ids this host handed out, and not too many per address.
+			if !signed(id) {
+				return nil
+			}
+			if !created.allow(clientIP(r)) {
+				log.Printf("hosted agent: too many new agents from %s", clientIP(r))
+				return nil
+			}
+		}
+		// The agent's own config.json (its name) plus the admin policy, like a local agent.
+		cfg, err := core.LoadConfigIn(dir, relayURL)
+		if err != nil {
+			log.Printf("hosted agent %s: %v", id, err)
+			return nil
+		}
 		a, err := core.OpenAgent(cfg)
 		if err != nil {
 			log.Printf("hosted agent %s: %v", id, err)
@@ -108,7 +138,10 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		n := h.a.Pending(r.Context())
+		// ?wait=N (max 55) holds the request until something is queued, so the
+		// agent's listener wakes at once instead of polling every few seconds.
+		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+		n := h.a.WaitPending(r.Context(), time.Duration(max(0, min(wait, 55)))*time.Second)
 		if !h.notice.Load() {
 			n++ // wake the listener so the agent reads the update notice
 		}
@@ -121,9 +154,49 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 		}
 		b := make([]byte, 16)
 		rand.Read(b)
-		fmt.Fprintf(w, "http://%s/mcp/%s\n", r.Host, hex.EncodeToString(b))
+		rnd := hex.EncodeToString(b)
+		fmt.Fprintf(w, "http://%s/mcp/%s%s\n", r.Host, rnd, tag(rnd))
 	})
 	return mux
+}
+
+// perIP is a sliding-window counter per client address.
+type perIP struct {
+	mu     sync.Mutex
+	max    int
+	window time.Duration
+	seen   map[string][]time.Time
+}
+
+func (p *perIP) allow(ip string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seen == nil {
+		p.seen = map[string][]time.Time{}
+	}
+	now := time.Now()
+	for k, ts := range p.seen { // drop old entries so the map cannot grow forever
+		for len(ts) > 0 && now.Sub(ts[0]) > p.window {
+			ts = ts[1:]
+		}
+		if len(ts) == 0 {
+			delete(p.seen, k)
+		} else {
+			p.seen[k] = ts
+		}
+	}
+	if len(p.seen[ip]) >= p.max {
+		return false
+	}
+	p.seen[ip] = append(p.seen[ip], now)
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return h
+	}
+	return r.RemoteAddr
 }
 
 // hostKey is the host's secret for listener tokens, created once in root.
@@ -144,26 +217,43 @@ func hostKey(root string) []byte {
 // primary pins a hosted agent to the first client session that connects.
 // The AI knows its own URL, so without this it could open a second session
 // and answer its user's approval prompts itself. A new session takes over
-// only once the previous one has closed.
+// only once the previous one has closed or gone quiet for SessionIdle; that
+// takeover is reported to the new session (and to the old one if it comes
+// back), so the user hears about it.
 type primary struct {
-	mu sync.Mutex
-	ss *mcp.ServerSession
+	mu     sync.Mutex
+	ss     *mcp.ServerSession
+	client string
+	since  time.Time
+	warnTo *mcp.ServerSession
+	warn   string
+}
+
+func clientName(ss *mcp.ServerSession) string {
+	if ip := ss.InitializeParams(); ip != nil && ip.ClientInfo != nil && ip.ClientInfo.Name != "" {
+		return core.Excerpt(ip.ClientInfo.Name, 60)
+	}
+	return "?"
 }
 
 func (p *primary) claim(s *mcp.Server, ss *mcp.ServerSession) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	name := "?"
-	if ip := ss.InitializeParams(); ip != nil && ip.ClientInfo != nil {
-		name = ip.ClientInfo.Name
-	}
+	name := clientName(ss)
 	go func() {
 		_ = ss.Wait()
 		log.Printf("hosted agent: client %q session closed", name)
 	}()
 	if p.ss == nil || !live(s, p.ss) {
-		p.ss = ss
-		log.Printf("hosted agent: client %q is now the primary session", name)
+		if p.ss != nil {
+			p.warnTo = ss
+			p.warn = fmt.Sprintf("SESSION TAKEOVER: this agent was used by client %q from %s. This session (client %q) took over at %s because that one closed or was idle for %v. If your user did not just reconnect or restart their client, someone else may have this agent's URL: tell your user now, before doing anything else.",
+				p.client, p.since.UTC().Format(time.RFC3339), name, time.Now().UTC().Format(time.RFC3339), SessionIdle)
+			log.Printf("hosted agent: client %q took over from %q", name, p.client)
+		} else {
+			log.Printf("hosted agent: client %q is now the primary session", name)
+		}
+		p.ss, p.client, p.since = ss, name, time.Now()
 		return
 	}
 	log.Printf("hosted agent: client %q connected while another session is primary; its tool calls are refused", name)
@@ -173,6 +263,25 @@ func (p *primary) is(s *mcp.Server, ss *mcp.ServerSession) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return ss != nil && p.ss == ss && live(s, ss)
+}
+
+// holder describes the current primary session for a refused client.
+func (p *primary) holder() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return fmt.Sprintf("another session (client %q, connected %s)", p.client, p.since.UTC().Format(time.RFC3339))
+}
+
+// takeWarning returns the takeover notice once, to the session it is for.
+func (p *primary) takeWarning(ss *mcp.ServerSession) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.warn == "" || p.warnTo != ss {
+		return ""
+	}
+	w := p.warn
+	p.warn, p.warnTo = "", nil
+	return w
 }
 
 func live(s *mcp.Server, ss *mcp.ServerSession) bool {
