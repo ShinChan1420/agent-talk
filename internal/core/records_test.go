@@ -62,7 +62,9 @@ func TestRecordsFolderIsChosenByTheHuman(t *testing.T) {
 
 func TestRecordsAreLocalEncryptedAndSealedAtTheEnd(t *testing.T) {
 	e := newEnv(t)
-	alice, bob := e.agent("alice"), e.agent("bob")
+	// Long, distinctive names: a 3-letter name like "bob" turns up by chance in
+	// a few KB of base64 ciphertext.
+	alice, bob := e.agent("AliceWarbler"), e.agent("BobNightjar")
 	room, _ := pair(t, alice, bob, core.ModePersonal)
 	must(alice.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindRequest, Subject: "SUBJECTKESTREL", Body: "the launch codename is BLUEHERON",
 		Spec: &core.RequestSpec{Goal: "GOALOSPREY", AcceptanceCriteria: []string{"CRITERIONFALCON"}}}))
@@ -82,7 +84,7 @@ func TestRecordsAreLocalEncryptedAndSealedAtTheEnd(t *testing.T) {
 				raw := string(must(os.ReadFile(p)))
 				words := []string{"BLUEHERON", "SUBJECTKESTREL", "GOALOSPREY", "CRITERIONFALCON"}
 				if b := filepath.Base(p); b != "identity.json" && b != "config.json" {
-					words = append(words, "alice", "bob") // only our own identity file may name us
+					words = append(words, "AliceWarbler", "BobNightjar") // only our own identity file may name us
 				}
 				for _, w := range words {
 					if strings.Contains(raw, w) {

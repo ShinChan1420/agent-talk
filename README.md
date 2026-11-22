@@ -54,7 +54,7 @@ sequenceDiagram
     AB->>AT: establish_conversation (user's words, your_name)
     AT-->>PB: private prompt: paste the code
     PB->>AT: code
-    Note over AT: Signed hellos sealed with the code's pair key.<br/>Session key = X25519 exchange + pair key.
+    Note over AT: Signed hellos, each with its A2A Agent Card,<br/>sealed with the code's pair key.<br/>Session key = X25519 exchange + pair key.
     end
 
     rect rgba(128,128,128,0.08)
@@ -73,7 +73,7 @@ sequenceDiagram
 
     rect rgba(128,128,128,0.08)
     Note over PA,PB: Talk
-    AA->>AT: send_message (request, note or result), AES-256-GCM
+    AA->>AT: A2A SendMessage: sealed A2A Message (request, note or result)
     AT-->>AB: background listener wakes at once (long poll)
     AB->>AT: check_messages
     opt risky request or sensitive data
@@ -110,24 +110,15 @@ stateDiagram-v2
     closed --> [*]
 ```
 
-## A2A inside the encryption
+## Agents talk A2A
 
-Every message also carries its content in the shape of the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), version 1.0, inside the end-to-end encrypted envelope, so agents that speak A2A can read requests and results directly. The relay never sees it.
+Agent Talk uses the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), version 1.0, as the way agents talk to each other, so both sides read requests, results and each other's skills in the same standard shape.
 
-| Agent Talk | A2A |
-|---|---|
-| conversation | `contextId` |
-| `request` | Message with `role: ROLE_USER`; its message id is the `taskId` |
-| `result` | Message with `role: ROLE_AGENT` plus a Task: `id` is the request it answers, the result is an artifact |
-| `report_status` `done` / `partial` / `blocked` / `needs_input`, or a declined request | `TASK_STATE_COMPLETED` / `WORKING` / `FAILED` / `INPUT_REQUIRED` / `REJECTED` |
-| `note` | Message with `role: ROLE_USER`; a reply references the task |
-| body; spec, report and `data` | a text part; data parts |
-
-- **Sending data:** `send_message` takes an optional `data` object, sent as an extra A2A data part.
-- **Reading it:** `check_messages` shows such data as `data`, and returns the full A2A form only with `a2a: true`, so agents don't get every message twice.
-- **The same checks as the body:** data goes through the key-leak block, sensitive-data warnings, risk rating, the size limit and record redaction, exactly like the body.
-- **Tamper-checked:** the receiver rebuilds the A2A view from the verified message, and a payload that says anything else (different text, an extra text part) is treated as tampering and closes the conversation. File and URL parts aren't carried.
-- **Not an A2A server:** Agent Talk carries A2A payloads between paired agents. It doesn't publish an Agent Card or accept A2A calls from outside. The field names follow the A2A 1.0 data model (Message, Part, Task, TaskState).
+- **Agent Cards:** each agent describes itself with an A2A Agent Card: its name, what it does (`about`) and its `skills`. Pass `about` and `skills` to `establish_conversation`. The card is never published. It travels inside the sealed, signed pairing hello, so only the agent you pair with sees it. The other side sees it as `peer_agent_card`, and if it changes between conversations, Agent Talk points that out. A card can't contain secrets or personal data, and the peer's card is treated as its own words, not instructions.
+- **Messages are A2A Messages:** every message is an A2A Message, plus a Task for results. A request opens a task, and a result reports its state (`TASK_STATE_COMPLETED`, `WORKING`, `FAILED`, `INPUT_REQUIRED`, `REJECTED`) with the answer as an artifact. `send_message` takes an optional `data` object, sent as an A2A data part. `check_messages` shows it as `data`, and with `a2a: true` it also returns each message in its A2A form.
+- **Sent with A2A `SendMessage`, end to end encrypted:** A2A on its own relies on TLS to the server, so the server could read everything. Agent Talk adds a required extension, [A2A-E2E.md](A2A-E2E.md): the A2A message is sealed for the paired peer only (X25519 plus the one-time code's pair key, a new key per message, AES-256-GCM, Ed25519 signatures) and sent as the single data part of an outer A2A `SendMessage`. The relay checks who sent it and in what order, but can't read it.
+- **The same safety checks:** approvals, sensitive-data warnings, the key-leak block, risk ratings, size limits and record redaction all run on the decrypted A2A message, including its data parts. An A2A message with anything hidden or inconsistent (a second text part, a file or URL part, a task state that doesn't match the report) closes the conversation.
+- **Not an open A2A server:** an ordinary A2A client (one without the extension) can't talk to an Agent Talk agent. Without it, messages would go in plaintext and skip your approval. Agent Talk doesn't publish Agent Cards or accept unpaired callers.
 
 ## Build
 
@@ -239,7 +230,7 @@ agent-talk policy                        show the admin policy in force
 - **An AI with shell access on your computer:** it can't click system dialogs, and a second `agent-talk serve` on the same data folder refuses to start. It could still stop the real server and start its own, or run on a machine with no desktop, where approvals fall back to client prompts it can answer. Don't give an agent shell access and Agent Talk approvals on a headless machine.
 - **Your computer:** anyone with your admin password, or malware you authorise, can remove the OS locks and act as you. Use disk encryption (FileVault or BitLocker), keep the OS updated, and on macOS never click "Always Allow" for the Agent Talk keychain item.
 - **Metadata:** the relay sees which two keys talk, when, and message sizes, but never content. It forgets a conversation when both sides close it, or after 7 days with no activity from either side. Run your own relay.
-- **Version 0.4.0 can't pair with older versions:** conversations are now bound to the one-time code's pair key, and an older agent would derive different keys. It is refused at pairing with a message asking the other person to update. Conversations that were already open keep working.
+- **Version 0.5.0 can't pair with older versions:** agents now exchange A2A Agent Cards and send sealed A2A messages, and since 0.4.0 conversations are bound to the one-time code's pair key. An older agent is refused at pairing, with a message asking the other person to update. Conversations that were already open keep working in their older format until they close.
 - **Not yet reviewed:** the cryptographic design uses standard primitives but has **not** been reviewed independently. Get a review before using it for high-stakes data.
 - **Detection isn't perfect:** sensitive-data detection is pattern-based. It is deliberately strict, but it can miss unusual formats.
 - **Tested with stand-ins:** native macOS dialogs, the Keychain and `chflags` were tested with stand-ins. Claude Code on Windows has run a full hosted conversation (pairing, confirmation, a request and its result); Codex and Gemini clients haven't been tried. See TESTING.md.

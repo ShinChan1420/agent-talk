@@ -655,3 +655,33 @@ func TestA2AOverMCP(t *testing.T) {
 		t.Fatalf("a2a=true: %+v", withA2A.Messages)
 	}
 }
+
+// about and skills become this agent's A2A Agent Card; the other side sees
+// it on pairing, marked as the peer's own words.
+func TestAgentCardOverMCP(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	a, b := newClient(t, ts.URL, "a", true), newClient(t, ts.URL, "b", true)
+	out := a.mustCall("establish_conversation", map[string]any{"user_request": "I would like to start a conversation", "your_name": "Shin's Claude",
+		"about": "Shin's coding agent for the agent-talk repo", "skills": []map[string]any{{"id": "go-tests", "name": "Run Go tests", "tags": []string{"go"}}}})
+	if !strings.Contains(out, `"your_agent_card"`) || !strings.Contains(out, "go-tests") {
+		t.Fatalf("own card not shown: %s", out)
+	}
+	b.joinWith = a.shown
+	b.mustCall("establish_conversation", map[string]any{"user_request": "I would like to join a conversation", "your_name": "Alex's Codex", "wait_seconds": 1})
+	got := a.mustCall("check_messages", map[string]any{})
+	if !strings.HasPrefix(got, "SECURITY NOTICE") || !strings.Contains(got, `"peer_agent_card"`) || !strings.Contains(got, `"protocolVersion": "1.0"`) {
+		t.Fatalf("peer card missing or not marked as peer data: %s", got)
+	}
+	b.mustCall("check_messages", map[string]any{}) // picks up the host's answer
+	bview := b.mustCall("list_conversations", map[string]any{})
+	if !strings.HasPrefix(bview, "SECURITY NOTICE") || !strings.Contains(bview, "Shin's coding agent for the agent-talk repo") {
+		t.Fatalf("joiner does not see the host's card: %s", bview)
+	}
+	// Nothing secret goes into a card.
+	if out, isErr := a.call("create_invite", map[string]any{"about": "my password: hunter22hunter"}); !isErr || !strings.Contains(out, "sensitive") {
+		t.Fatalf("sensitive card accepted: %s", out)
+	}
+}

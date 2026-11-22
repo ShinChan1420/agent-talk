@@ -180,7 +180,8 @@ func TestRealProcesses(t *testing.T) {
 	var conv struct {
 		Conversations []core.ConversationInfo `json:"conversations"`
 	}
-	json.Unmarshal([]byte(alice.must("list_conversations", map[string]any{})), &conv)
+	listed := alice.must("list_conversations", map[string]any{}) // starts with the peer-data notice (agent cards)
+	json.Unmarshal([]byte(listed[strings.Index(listed, "{"):]), &conv)
 	sn := conv.Conversations[0].SafetyNumber
 	if sn == "" || conv.Conversations[0].YourID == "" || conv.Conversations[0].PeerID == "" {
 		t.Fatalf("identity cards missing: %+v", conv)

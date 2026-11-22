@@ -44,6 +44,7 @@ type A2APayload struct {
 type A2AMessage struct {
 	MessageID        string         `json:"messageId"`
 	Role             string         `json:"role"`
+	Extensions       []string       `json:"extensions,omitempty"`
 	Parts            []A2APart      `json:"parts"`
 	ContextID        string         `json:"contextId,omitempty"`
 	TaskID           string         `json:"taskId,omitempty"`
@@ -119,6 +120,12 @@ func a2aFor(room string, env *Envelope, extra []any) *A2APayload {
 	meta := map[string]any{"kind": env.Kind, "sender_name": env.SenderName, "sent_at": env.SentAt}
 	if env.Subject != "" {
 		meta["subject"] = env.Subject
+	}
+	if env.InReplyTo != "" {
+		meta["in_reply_to"] = env.InReplyTo
+	}
+	if env.Declined {
+		meta["declined"] = true
 	}
 	msg.Metadata = map[string]any{a2aMetaKey: meta}
 	if env.Spec != nil {
@@ -285,4 +292,98 @@ func (p *A2APayload) cutText(body, cut string) {
 			fix(p.Task.Artifacts[i].Parts)
 		}
 	}
+}
+
+// ---------- A2A as the message format (v0.5 wire) ----------
+//
+// On conversations paired with v0.5 or later, the encrypted plaintext IS an
+// A2A payload: a Message (plus a Task for results). Agent Talk's own fields
+// live in the message metadata under "agent-talk".
+
+// encodeMessage is the plaintext to encrypt for env on conversation c.
+func encodeMessage(c *Conversation, env *Envelope, extra []any) []byte {
+	if c.A2AWire {
+		b, _ := json.Marshal(a2aFor(c.RoomID, env, extra))
+		return b
+	}
+	if ValidKind(env.Kind) { // v0.4 conversations: the envelope, with the A2A view inside
+		env.A2A = a2aFor(c.RoomID, env, extra)
+	}
+	b, _ := json.Marshal(env)
+	return b
+}
+
+// decodeMessage turns decrypted plaintext back into an envelope plus extra
+// data parts. A conversation on the A2A wire accepts only A2A payloads, so
+// nobody can fall back to the older format.
+func decodeMessage(c *Conversation, plain []byte) (*Envelope, []any, error) {
+	if !c.A2AWire {
+		var env Envelope
+		if err := json.Unmarshal(plain, &env); err != nil {
+			return nil, nil, errors.New("decrypted message is not a valid Agent Talk envelope")
+		}
+		if !ValidKind(env.Kind) {
+			if env.A2A != nil {
+				return nil, nil, errors.New("control message carries an A2A payload")
+			}
+			return &env, nil, nil
+		}
+		extra, err := a2aExtra(c.RoomID, &env)
+		return &env, extra, err
+	}
+	var p A2APayload
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	if err := dec.Decode(&p); err != nil || p.Version != A2AVersion || p.Message == nil {
+		return nil, nil, errors.New("decrypted message is not a valid A2A " + A2AVersion + " payload")
+	}
+	return envFromA2A(c.RoomID, &p)
+}
+
+// envFromA2A reads an A2A payload strictly: one text part (the body), data
+// parts only in their known roles, and nothing that differs from what
+// a2aFor would build from the same content.
+func envFromA2A(room string, p *A2APayload) (*Envelope, []any, error) {
+	m := p.Message
+	meta, _ := m.Metadata[a2aMetaKey].(map[string]any)
+	str := func(k string) string { s, _ := meta[k].(string); return s }
+	env := &Envelope{V: 1, ID: m.MessageID, Kind: str("kind"), Subject: str("subject"), InReplyTo: str("in_reply_to"),
+		SentAt: str("sent_at"), SenderName: str("sender_name")}
+	env.Declined, _ = meta["declined"].(bool)
+	if meta == nil || env.ID == "" || m.ContextID != room {
+		return nil, nil, errors.New("A2A message is missing its Agent Talk metadata or belongs to another conversation")
+	}
+	if len(m.Parts) == 0 || m.Parts[0].Data != nil || m.Parts[0].Metadata != nil {
+		return nil, nil, errors.New("A2A message must start with exactly one text part")
+	}
+	env.Body = m.Parts[0].Text
+	var extra []any
+	for _, part := range m.Parts[1:] {
+		role, _ := part.Metadata[a2aMetaKey].(string)
+		if part.Text != "" || part.Data == nil {
+			return nil, nil, errors.New("A2A message carries content beyond one text part and data parts")
+		}
+		b, _ := json.Marshal(part.Data)
+		switch {
+		case role == a2aSpecPart && env.Spec == nil:
+			env.Spec = &RequestSpec{}
+			if err := json.Unmarshal(b, env.Spec); err != nil {
+				return nil, nil, errors.New("A2A request spec is malformed")
+			}
+		case role == a2aReportPart && env.Report == nil:
+			env.Report = &ResultReport{}
+			if err := json.Unmarshal(b, env.Report); err != nil {
+				return nil, nil, errors.New("A2A result report is malformed")
+			}
+		case role == a2aExtraPart:
+			extra = append(extra, part.Data)
+		default:
+			return nil, nil, errors.New("A2A message has an unknown or repeated data part")
+		}
+	}
+	want, err1 := canonicalJSON(a2aFor(room, env, extra))
+	got, err2 := canonicalJSON(p)
+	if errors.Join(err1, err2) != nil || !bytes.Equal(want, got) {
+		return nil, nil, errors.New("A2A message is inconsistent (its role, task, parts or metadata do not match its content)")
+	}
+	return env, extra, nil
 }

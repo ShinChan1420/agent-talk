@@ -100,7 +100,7 @@ func TestRenamedPeerMustBeConfirmedAgain(t *testing.T) {
 type failMessagePost struct{ armed atomic.Bool }
 
 func (f *failMessagePost) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/messages") && f.armed.CompareAndSwap(true, false) {
+	if r.Method == "POST" && (strings.HasSuffix(r.URL.Path, "/messages") || strings.HasSuffix(r.URL.Path, "/a2a")) && f.armed.CompareAndSwap(true, false) {
 		return nil, errors.New("network down")
 	}
 	return http.DefaultTransport.RoundTrip(r)

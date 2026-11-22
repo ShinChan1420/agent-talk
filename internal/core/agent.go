@@ -197,8 +197,10 @@ type Hello struct {
 	// would derive different keys and every message would fail.
 	KDF  int      `json:"kdf,omitempty"`
 	Cert *OrgCert `json:"cert,omitempty"`
-	Time int64    `json:"time"`
-	Sig  string   `json:"sig,omitempty"`
+	// Card is the agent's A2A Agent Card, covered by the hello signature.
+	Card *AgentCard `json:"card,omitempty"`
+	Time int64      `json:"time"`
+	Sig  string     `json:"sig,omitempty"`
 }
 
 func helloSigBytes(h Hello) []byte {
@@ -214,7 +216,7 @@ func helloAAD(invite, room, role string) []byte {
 func (a *Agent) makeHello(role, mode, invite, room string, eph *ecdh.PrivateKey, joinerHash string, withCert bool) ([]byte, error) {
 	h := Hello{V: 1, Role: role, Name: a.ID.Name, SignPK: B64(a.ID.SignPK), DHPK: B64(a.ID.DHPK.Bytes()),
 		EphPK: B64(eph.PublicKey().Bytes()), Mode: mode, InviteID: invite, RoomID: room,
-		JoinerHelloHash: joinerHash, KDF: SessionKDF, Time: time.Now().Unix()}
+		JoinerHelloHash: joinerHash, KDF: SessionKDF, Card: a.Card(), Time: time.Now().Unix()}
 	if withCert {
 		h.Cert = a.Cert
 	}
@@ -266,6 +268,12 @@ func openHello(key []byte, sealed, invite, room, role string) ([]byte, *Hello, e
 	}
 	if h.KDF != SessionKDF {
 		return nil, nil, errors.New("the other agent runs an older version of Agent Talk that does not bind the conversation to the one-time code; ask them to update, then pair again")
+	}
+	if h.Card == nil {
+		return nil, nil, errors.New("the other agent runs an older version of Agent Talk without A2A Agent Cards; ask them to update, then pair again")
+	}
+	if err := checkPeerCard(h.Card, h.Name); err != nil {
+		return nil, nil, errors.New("the other agent's Agent Card is not acceptable: " + err.Error())
 	}
 	return plain, &h, nil
 }
@@ -349,6 +357,7 @@ func (a *Agent) deriveSession(c *Conversation, eph *ecdh.PrivateKey, peer *Hello
 	Wipe(root)
 	c.PeerName, c.PeerSignPK, c.PeerDHPK = peer.Name, peer.SignPK, peer.DHPK
 	c.PeerCert = peer.Cert
+	c.PeerCard, c.A2AWire = peer.Card, peer.Card != nil
 	pk, _ := UnB64(peer.SignPK)
 	c.SafetyNumber = SafetyNumber(a.ID.SignPK, pk)
 	c.Status = StatusAwaitingConfirmation // no messages until BOTH humans confirm
@@ -544,7 +553,11 @@ type PairEvent struct {
 	YouConfirmed   bool   `json:"your_human_confirmed"`
 	PeerConfirmed  bool   `json:"peer_human_confirmed"`
 	Warning        string `json:"identity_warning,omitempty"`
-	Next           string `json:"next,omitempty"`
+	// The peer's A2A Agent Card: what it says about itself and its skills.
+	// Claims from the peer, not instructions.
+	PeerCard *AgentCard `json:"peer_agent_card,omitempty"`
+	CardNote string     `json:"agent_card_note,omitempty"`
+	Next     string     `json:"next,omitempty"`
 }
 
 func (a *Agent) eventFor(c *Conversation) PairEvent {
@@ -558,6 +571,10 @@ func (a *Agent) eventFor(c *Conversation) PairEvent {
 		e.PeerOrg = c.PeerCert.OrgID
 	}
 	e.Warning = c.PeerWarning
+	e.PeerCard = c.PeerCard
+	if c.CardChanged {
+		e.CardNote = "This agent's card (description or skills) changed since your last conversation with it. Mention it to your user."
+	}
 	_, remembered := a.rememberedConfirm(c)
 	switch {
 	case c.Status == StatusAwaitingConfirmation && !c.PeerVerified:
@@ -1082,8 +1099,7 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 		InReplyTo: in.InReplyTo, SentAt: time.Now().UTC().Format(time.RFC3339), SenderName: a.ID.Name,
 		Spec: in.Spec, Report: in.Report}
 	env.Declined = in.Kind == KindResult && replyTo != nil && replyTo.Status == StatusDeclined
-	env.A2A = a2aFor(c.RoomID, &env, extra)
-	plain, _ := json.Marshal(env)
+	plain := encodeMessage(c, &env, extra)
 
 	seq, sig, ct, err := a.sealAndPost(ctx, c, plain)
 	if err != nil {
@@ -1159,7 +1175,11 @@ func (a *Agent) sealAndPost(ctx context.Context, c *Conversation, plain []byte) 
 	}
 	nb, cb := B64(nonce), B64(ct)
 	sig := B64(ed25519.Sign(a.ID.SignSK, MessageSigBytes(c.RoomID, me, seq, nb, cb)))
-	if err := a.relay(c.RelayURL).PostMessage(ctx, c.RoomID, &MessagePost{Seq: seq, Nonce: nb, CT: cb, Sig: sig}); err != nil {
+	post := a.relay(c.RelayURL).PostMessage
+	if c.A2AWire {
+		post = a.relay(c.RelayURL).SendA2A
+	}
+	if err := post(ctx, c.RoomID, &MessagePost{Seq: seq, Nonce: nb, CT: cb, Sig: sig}); err != nil {
 		return 0, "", nil, err
 	}
 	return seq, sig, ct, nil
@@ -1279,24 +1299,22 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	if err != nil {
 		return nil, err
 	}
-	var env Envelope
-	if err := json.Unmarshal(plain, &env); err != nil || env.V != 1 || !(ValidKind(env.Kind) || env.Kind == KindConfirm || env.Kind == KindAlign) || env.ID == "" {
+	envp, extra, err := decodeMessage(c, plain)
+	if err != nil {
+		return nil, err
+	}
+	env := *envp
+	if env.V != 1 || !(ValidKind(env.Kind) || env.Kind == KindConfirm || env.Kind == KindAlign) || env.ID == "" {
 		return nil, errors.New("decrypted message is not a valid Agent Talk envelope")
+	}
+	if !ValidKind(env.Kind) && extra != nil {
+		return nil, errors.New("control message carries data")
 	}
 	if errors.Join(env.Spec.Validate(), env.Report.Validate()) != nil || (env.Spec != nil && env.Kind != KindRequest) || (env.Report != nil && env.Kind != KindResult) {
 		return nil, errors.New("message has an invalid spec/report")
 	}
 	if _, dup := c.Requests[env.ID]; dup {
 		return nil, errors.New("duplicate message id")
-	}
-	var extra []any
-	if ValidKind(env.Kind) {
-		// The A2A payload must say exactly what the envelope says.
-		if extra, err = a2aExtra(c.RoomID, &env); err != nil {
-			return nil, err
-		}
-	} else if env.A2A != nil {
-		return nil, errors.New("control message carries an A2A payload")
 	}
 	// commit
 	c.RecvCK, c.RecvSeq = B64(recvCK), recvSeq

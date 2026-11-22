@@ -418,6 +418,14 @@ type Conversation struct {
 	// polling, drained by check_messages). Each entry is encrypted with a
 	// key derived from the identity, so nothing sits on disk in plaintext.
 	Inbox []string `json:"inbox,omitempty"`
+	// The peer's Agent Card from its signed hello (untrusted claims).
+	PeerCard *AgentCard `json:"peer_card,omitempty"`
+	// A2AWire: messages travel as sealed A2A Messages over A2A SendMessage
+	// (both sides speak v0.5+). Conversations paired earlier keep the v0.4
+	// envelope until they close.
+	A2AWire bool `json:"a2a_wire,omitempty"`
+	// CardChanged: the peer's card differs from the one it showed last time.
+	CardChanged bool `json:"card_changed,omitempty"`
 	// Unix milliseconds of the last message sent or received (idle_close_minutes).
 	LastActivity int64 `json:"last_activity_ms,omitempty"`
 }

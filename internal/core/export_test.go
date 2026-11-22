@@ -2,16 +2,39 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 )
 
-// SendRawEnvelope lets tests play a malicious (but correctly paired) peer
-// that sends arbitrary plaintext through the real encryption path.
+// SendRawEnvelope lets tests play a malicious (but correctly paired) peer:
+// an envelope is sent the way a real sender would encode it on this
+// conversation (as an A2A payload on the A2A wire); anything that is not an
+// envelope is sent as raw plaintext.
 func (a *Agent) SendRawEnvelope(ctx context.Context, room string, plain []byte) error {
+	a.mu.Lock()
+	c, err := a.Store.LoadConversation(room)
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	var env Envelope
+	if c.A2AWire && json.Unmarshal(plain, &env) == nil && env.A2A == nil && env.ID != "" {
+		p := a2aFor(c.RoomID, &env, nil)
+		if env.V != 1 { // a wrong envelope version is a wrong A2A version on this wire
+			p.Version = fmt.Sprint(env.V)
+		}
+		plain, _ = json.Marshal(p)
+	}
+	return a.SendRawPlain(ctx, room, plain)
+}
+
+// SendRawPlain sends arbitrary plaintext through the real encryption path.
+func (a *Agent) SendRawPlain(ctx context.Context, room string, plain []byte) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c, err := a.Store.LoadConversation(room)

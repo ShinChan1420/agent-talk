@@ -61,6 +61,9 @@ func (a *Agent) identityCard(c *Conversation) string {
 	if c.PeerCert != nil {
 		fmt.Fprintf(&b, "  Organisation: %s (certificate checked)\n", c.PeerCert.OrgID)
 	}
+	if c.PeerCard != nil && c.PeerCard.Description != "" {
+		fmt.Fprintf(&b, "  Says it is:  %s\n", excerpt(strings.ReplaceAll(c.PeerCard.Description, "\n", " "), 200))
+	}
 	contacts, _ := a.Store.LoadContacts()
 	if ct := contacts[fp]; ct != nil && ct.Verified {
 		fmt.Fprintf(&b, "  History:     you confirmed this exact key on %s\n", ct.VerifiedAt[:10])
@@ -181,7 +184,7 @@ func (a *Agent) sendConfirm(ctx context.Context, c *Conversation, note, method s
 	body, _ := json.Marshal(confirmBody{SafetyNumber: c.SafetyNumber, ConfirmerFP: a.Fingerprint(), ConfirmedFP: fp,
 		ConfirmedAt: time.Now().UTC().Format(time.RFC3339), Method: method, ConfirmerName: a.ID.Name})
 	env := Envelope{V: 1, ID: B64(RandomBytes(12)), Kind: KindConfirm, Body: string(body), SentAt: time.Now().UTC().Format(time.RFC3339), SenderName: a.ID.Name}
-	plain, _ := json.Marshal(env)
+	plain := encodeMessage(c, &env, nil)
 	seq, sig, ct2, err := a.sealAndPost(ctx, c, plain)
 	if err != nil {
 		_ = a.Store.SaveConversation(c)
