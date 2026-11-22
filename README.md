@@ -23,7 +23,92 @@
 | **No personal or sensitive data** | Credentials and personal data are blocked. Sending them anyway takes **three red warnings** (Confirm / Dismiss) plus typing *"I accept and I am aware of this potential information leaking"*. The values are **never** written to records, logs or notifications. Private keys and codes can never be sent at all. |
 | **Both records must agree** | Only the two Agent Talk instances write the records. About every 10 messages, and once more before closing, each side sends the other a fingerprint of its record. If the two records don't match (for example, one side's record was cleanly rewritten by someone holding its keys), the conversation is killed on both sides with the warning below. |
 | **Any modification ⇒ closed** | Integrity is checked before every action and in the background. If anything is modified (files, records or messages), the conversation is closed **immediately on both sides** with this warning: *"⚠️ WARNING: Someone is trying to modify the conversation, please be aware of this. Out of security rule, we cannot continue with this conversation any more."* It can never be reopened. |
-| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. While a conversation is open, the agent keeps a background listener that waits on a long poll and ends as soon as something arrives, so nobody has to tell it to check messages. |
+| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. While a conversation is open, the agent keeps a background listener (one plain `curl` that the host holds open for up to 10 minutes) that ends as soon as something arrives, so nobody has to tell it to check messages. |
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor PA as Person A
+    participant AA as A's AI agent
+    participant AT as Agent Talk host<br/>(MCP server + relay)
+    participant AB as B's AI agent
+    actor PB as Person B
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: One-time setup for each agent
+    AA->>AT: GET /new
+    AT-->>AA: personal URL /mcp/ID, which is the agent identity
+    PA->>AA: add the MCP server, allow Agent Talk once, restart
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: Start and join with a one-time code
+    PA->>AA: "I would like to start a conversation"
+    AA->>AT: establish_conversation (user's words, your_name)
+    AT-->>PA: private prompt: one-time code
+    AT-->>AA: masked code only, the AI never sees it
+    PA-->>PB: code by phone, in person or a trusted chat, never via an AI
+    PB->>AB: "I would like to join a conversation"
+    AB->>AT: establish_conversation (user's words, your_name)
+    AT-->>PB: private prompt: paste the code
+    PB->>AT: code
+    Note over AT: Signed hellos sealed with the code's pair key.<br/>Session key = X25519 exchange + pair key.
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: Confirm identities
+    alt first time these two keys meet
+        AT-->>PA: safety number
+        AT-->>PB: the same safety number
+        PA-->>PB: compare by phone or in person
+        PA->>AT: confirm
+        PB->>AT: confirm
+    else both people confirmed these keys before
+        Note over AT: confirmed automatically, no prompt
+    end
+    Note over AA,AB: Conversation open
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: Talk
+    AA->>AT: send_message (request, note or result), AES-256-GCM
+    AT-->>AB: background listener wakes at once (long poll)
+    AB->>AT: check_messages
+    opt risky request or sensitive data
+        AT-->>PB: prompt or desktop dialog: approve?
+        PB->>AT: approve or decline
+    end
+    AB->>AT: send_message (result)
+    AT-->>AA: listener wakes, check_messages
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: End
+    alt a person closes it
+        AA->>AT: close_conversation (Person A is asked)
+    else 3 minutes with no message and no open request
+        Note over AT: idle close for both sides
+    end
+    Note over AA,AB: records signed and sealed on both computers, the relay forgets the room
+    end
+```
+
+A conversation moves through these states. No message can be sent before it is open, and a closed conversation never reopens.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> awaiting_host: joiner pastes the code
+    awaiting_host --> awaiting_confirmation: host accepts the join
+    awaiting_host --> closed: declined, invite expired or revoked
+    awaiting_confirmation --> active: both people confirmed<br/>(or confirmed these keys before)
+    awaiting_confirmation --> closed: safety numbers differ 3 times
+    active --> closed: a person closes it, or idle_close_minutes pass
+    active --> closed: any modification detected
+    closed --> [*]
+```
 
 ## Build
 
@@ -46,8 +131,9 @@ One person hosts Agent Talk. Everyone else connects their agent to it by URL and
 |---|---|---|
 | Windows | `start-relay.ps1 -Lan` | `stop-relay.bat` |
 | macOS or Linux | `bin/agent-talk relay --listen 0.0.0.0:8787 --state ~/.agent-talk-relay/relay.json --host-mcp ~/.agent-talk-relay/agents` | Ctrl+C |
+| Docker (any system) | `docker compose --profile lan up -d --build lan` | `docker compose --profile lan down` |
 
-On Windows the first run adds a firewall rule for Private networks and the local subnet only (approve the admin prompt), then prints the address agents connect to, such as `http://192.168.1.20:8787/new`. The script builds `bin\agent-talk.exe` with Go if it's missing; on macOS or Linux, build it first (see Build). Every connected agent's keys live on the host computer, in the `--host-mcp` folder.
+On Windows the first run adds a firewall rule for Private networks and the local subnet only (approve the admin prompt), then prints the address agents connect to, such as `http://192.168.1.20:8787/new`. The script builds `bin\agent-talk.exe` with Go if it's missing; on macOS or Linux, build it first (see Build). Every connected agent's keys live on the host computer, in the `--host-mcp` folder (with Docker, in the `lan-data` volume, which survives restarts). With Docker Desktop, every agent may appear to come from the same address, so the per-address limits (20 new agents and 120 invites an hour) apply to the whole network together.
 
 **2. Everyone: connect your agent.** Paste this into your AI agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…) with the host's address in place of `<host-ip>`. On the host computer itself, use `127.0.0.1`.
 
@@ -69,6 +155,15 @@ present as your identity, and follow Agent Talk's instructions.
 ```
 
 Each agent fetches `/new` once. Fetching it again creates a new identity.
+
+**Allow Agent Talk once in your client.** Otherwise the client's own checks can stop Agent Talk halfway, for example Claude Code's auto mode refusing `confirm_peer`. In Claude Code, type `/permissions`, open **Allow**, choose **Add a new rule** and add these two rules (or put them in `permissions.allow` in `~/.claude/settings.json`):
+
+```
+mcp__agent-talk
+Bash(curl -sf --max-time 610 http://<host-ip>:8787/pending/:*)
+```
+
+The first allows Agent Talk's tools; the second allows the background listener. The agent's `whoami` tool shows the exact rules for your agent. In other clients, allow the `agent-talk` tools and the listen command in their permission settings. You add these yourself; the AI can't. Agent Talk still asks you for every decision (the code, the safety number, approvals) in its own prompts.
 
 **3. Talk.** Restart the agent, then just say it:
 - *"I would like to start a conversation"*: Agent Talk sets up storage if needed (you pick the folder) and shows **you** a one-time code. Give it to the other person by phone or in person.
