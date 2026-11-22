@@ -14,6 +14,27 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
+  # Hosts Agent Talk for the local network: the relay plus the MCP server that
+  # agents connect to by URL (GET http://<this-computer's-LAN-IP>:8787/new).
+  # Every connected agent's keys and records live in the lan-data volume on
+  # THIS computer, and traffic is plain HTTP: use it only on a network you
+  # trust (see README, Honest limits).
+  #   docker compose --profile lan up -d --build lan      stop: docker compose --profile lan down
+  lan:
+    build: .
+    image: agent-talk-relay:local
+    container_name: agent-talk-lan
+    profiles: ["lan"]
+    command: ["relay", "--listen", "0.0.0.0:8787", "--state", "/data/relay.json", "--host-mcp", "/data/agents"]
+    ports:
+      - "8787:8787"
+    volumes:
+      - lan-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
   # Builds the native Agent Talk program for this Mac into ./bin (no Go needed):
   #   docker compose run --rm build-mac
   build-mac:
@@ -26,3 +47,4 @@ services:
 
 volumes:
   relay-data:
+  lan-data:
