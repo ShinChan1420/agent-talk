@@ -279,7 +279,10 @@ func TestRecordFileNamesAreWhenHostGuestID(t *testing.T) {
 	host, guest := e.agent("Shin-Claude"), e.agent("Alex Codex")
 	room, _ := pair(t, host, guest, core.ModePersonal)
 	hp, gp := filepath.Base(host.Store.TranscriptPath(room)), filepath.Base(guest.Store.TranscriptPath(room))
-	re := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{4}-Shin-Claude-Alex-Codex-` + regexp.QuoteMeta(room[:6]) + `\.agent-talk$`)
+	// Room ids are base64url, so they can contain '-': the file name collapses
+	// and trims dashes the same way as in names.
+	short := strings.Trim(regexp.MustCompile(`-+`).ReplaceAllString(room[:6], "-"), "-")
+	re := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{4}-Shin-Claude-Alex-Codex-` + regexp.QuoteMeta(short) + `\.agent-talk$`)
 	if !re.MatchString(hp) || hp != gp {
 		t.Fatalf("host %q / guest %q", hp, gp)
 	}
