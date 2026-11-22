@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 // SendRawEnvelope lets tests play a malicious (but correctly paired) peer
@@ -70,4 +71,11 @@ func init() {
 			return nil
 		}
 	}
+}
+
+// SetIdleUnitForTest makes one idle_close "minute" last d.
+func SetIdleUnitForTest(d time.Duration) (restore func()) {
+	old := idleUnit
+	idleUnit = d
+	return func() { idleUnit = old }
 }

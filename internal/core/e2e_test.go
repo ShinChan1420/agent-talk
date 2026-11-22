@@ -353,7 +353,7 @@ func TestMaliciousRelayCannotImpersonateHost(t *testing.T) {
 			room := strings.Split(r.URL.Path, "/")[3]
 			eph, _ := ecdh.X25519().GenerateKey(rand.Reader)
 			h := core.Hello{V: 1, Role: "host", Name: "host", SignPK: core.B64(mallory.ID.SignPK), DHPK: core.B64(mallory.ID.DHPK.Bytes()),
-				EphPK: core.B64(eph.PublicKey().Bytes()), Mode: "personal", InviteID: code.InviteIDString(), RoomID: room, Time: time.Now().Unix()}
+				EphPK: core.B64(eph.PublicKey().Bytes()), Mode: "personal", InviteID: code.InviteIDString(), RoomID: room, KDF: core.SessionKDF, Time: time.Now().Unix()}
 			h.SignWith(mallory.ID.SignSK) // validly signed, but by the wrong identity
 			plain, _ := json.Marshal(h)
 			nonce, ct, _ := core.Seal(code.PairKey(), plain, []byte("agent-talk/hello/v1|"+code.InviteIDString()+"|"+room+"|host"))
@@ -365,7 +365,7 @@ func TestMaliciousRelayCannotImpersonateHost(t *testing.T) {
 	jc := must(joiner.Join(ctx, &yesApprover{}, inv.Code, 0))
 	_ = must(host.Check(ctx, "", 0))
 	res := must(joiner.Check(ctx, jc.RoomID, 0))
-	if len(res.NewConversations) != 0 || len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "SECURITY") {
+	if len(res.NewConversations) != 0 || len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "SECURITY") || !strings.Contains(res.Warnings[0], "fingerprint") {
 		t.Fatalf("impostor host was accepted: %+v", res)
 	}
 	c := must(joiner.Store.LoadConversation(jc.RoomID))

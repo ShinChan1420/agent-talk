@@ -11,6 +11,8 @@
   "embed_relay_in_code": true,
   "invite_ttl_minutes": 10,
   "max_message_bytes": 65536,
+  "idle_close_minutes": 3,
+  "remember_confirmed_contacts": true,
   "approval": {
     "incoming_threshold": "medium",
     "outgoing_threshold": "high"

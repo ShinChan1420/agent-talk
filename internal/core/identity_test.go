@@ -167,8 +167,14 @@ func TestInviteReservedForContact(t *testing.T) {
 	jc := must(bob.Join(ctx, &yesApprover{}, inv.Code, 0))
 	must(alice.Check(ctx, "", 0))
 	j := must(bob.Check(ctx, jc.RoomID, 0))
-	if len(j.NewConversations) != 1 || j.NewConversations[0].Status != core.StatusAwaitingConfirmation {
-		t.Fatalf("bob should re-pair and still need confirmation: %+v", j)
+	if len(j.NewConversations) != 1 {
+		t.Fatalf("bob should re-pair: %+v", j)
+	}
+	// Both humans confirmed these keys before, so the new conversation opens by itself.
+	must(alice.Check(ctx, jc.RoomID, 0))
+	must(bob.Check(ctx, jc.RoomID, 0))
+	if c := must(bob.Store.LoadConversation(jc.RoomID)); c.Status != "active" {
+		t.Fatalf("re-paired known contact still waiting: %s", c.Status)
 	}
 }
 
@@ -191,6 +197,8 @@ func TestKeyMaterialCanNeverBeSent(t *testing.T) {
 		"session chain key":    "ck=" + conv.SendCK,
 		"personal invite code": "join me: " + personal.Code,
 		"code without dashes":  strings.ReplaceAll(personal.Code, "-", ""),
+		"records key":          "rk " + idf["records_key"],
+		"64-byte signing key":  hex.EncodeToString(alice.ID.SignSK),
 	}
 	for name, body := range leaks {
 		_, err := alice.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: body})
@@ -241,6 +249,26 @@ func TestRevocationAndRotation(t *testing.T) {
 	newSeed, _ := os.ReadFile(filepath.Join(alice.Cfg.DataDir, "identity.json"))
 	if string(oldSeed) == string(newSeed) {
 		t.Fatal("identity file unchanged")
+	}
+	// The records key is new too; the old one is kept only to read old records.
+	var before, after map[string]any
+	json.Unmarshal(oldSeed, &before)
+	json.Unmarshal(newSeed, &after)
+	if before["records_key"] == after["records_key"] {
+		t.Fatal("records key survived rotation")
+	}
+	if r, _ := after["retired_records_keys"].([]any); len(r) != 1 || r[0] != before["records_key"] {
+		t.Fatalf("old records key not kept for reading old records: %v", after["retired_records_keys"])
+	}
+	if after["reseal_from"] != nil {
+		t.Fatal("rotation left a half-finished reseal")
+	}
+	reopened := must(core.OpenAgent(alice.Cfg))
+	if n, err := reopened.Store.VerifyTranscriptFile(room2); err != nil || n == 0 {
+		t.Fatalf("records from before the rotation unreadable: %d %v", n, err)
+	}
+	if len(reopened.Store.TakeTampered()) != 0 || len(reopened.Contacts()) == 0 {
+		t.Fatal("state files not re-sealed under the new key")
 	}
 	got := must(carol.Check(ctx, room2, 2*time.Second))
 	if len(got.Messages) == 0 || !strings.Contains(got.Messages[0].Body, newFP) {

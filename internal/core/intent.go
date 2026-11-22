@@ -3,6 +3,8 @@ package core
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Intent is what the user's own words ask for.
@@ -108,8 +110,11 @@ func (a *Agent) SetName(name string) error {
 	if name == "" || name == a.ID.Name {
 		return nil
 	}
-	if len([]rune(name)) > 64 || strings.ContainsAny(name, "\n\r\t\x00") {
+	if !ValidName(name) {
 		return ErrBadName
+	}
+	if isPlaceholderName(name) {
+		return ErrNoName
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -125,7 +130,35 @@ func (a *Agent) SetName(name string) error {
 	return a.Cfg.Save(a.Cfg.DataDir + "/config.json")
 }
 
-var ErrBadName = errorString("your_name must be 1-64 characters on one line")
+var ErrBadName = errorString("your_name must be 1-64 printable characters on one line")
+
+// ErrNoName: both agents must say who they are before pairing.
+var ErrNoName = errorString("NAME REQUIRED: tell the other side who you are before starting or joining. Pass your_name, e.g. \"Shin's Claude\" (your user's name and which agent you are). A blank name or the placeholder \"agent\" is not accepted")
+
+// PlaceholderName is the default name of an agent that never said who it is.
+const PlaceholderName = "agent"
+
+func isPlaceholderName(n string) bool {
+	return strings.EqualFold(strings.TrimSpace(n), PlaceholderName)
+}
+
+// Named reports whether this agent has told the other side who it is.
+func (a *Agent) Named() bool { return ValidName(a.ID.Name) && !isPlaceholderName(a.ID.Name) }
+
+// ValidName reports whether name is a usable agent name: 1-64 characters,
+// valid UTF-8, no control characters and no bidi overrides (which could make
+// a name display as something else in a dialog).
+func ValidName(name string) bool {
+	if name != strings.TrimSpace(name) || name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) || r == 0x200E || r == 0x200F {
+			return false
+		}
+	}
+	return true
+}
 
 type errorString string
 

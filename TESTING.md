@@ -9,7 +9,9 @@ go test -run '^$' -bench . -benchmem ./internal/core    # micro-benchmarks
 go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuzzer at a time
 ```
 
-**Totals:**
+**Update, 2026-11-22 (security fixes, v0.4.0):** run on macOS with Go 1.24. `go test -race ./...` passes, with 79 top-level tests. The new tests are listed under "Added with the security fixes" below. The fuzzing and performance figures are still from the 2026-11-19 run.
+
+**Totals (2026-11-19 run):**
 - 44 top-level tests pass (some, listed below, were extended afterwards). On top of those, there are 17 sub-cases: 7 ways of tampering with files and 10 malicious envelopes.
 - 2 load tests are skipped by default.
 - 6 fuzz targets ran, about 900,000 executions in total, with 0 failures.
@@ -48,6 +50,22 @@ go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuz
 | **Filesystem** | `TestFilePermissionsArePrivate`: every file is 0600 and every directory 0700. |
 | **Notifications** | `TestNotifyCommandHookIsInjectionSafe`: peer text can't inject shell commands into the hook. |
 
+### Added with the security fixes (2026-11-22)
+
+| Area | Tests |
+|---|---|
+| **Desktop dialogs come first** | `TestDesktopDialogComesBeforeClientPrompts`: with a desktop available, a client that answers its own prompts never sees the code or a prompt. `TestLockDataDirOneServePerFolder`: a second `agent-talk serve` on the same data folder (a separate process) refuses to start. |
+| **Dialog and notification injection** | `TestPowerShellPeerTextStaysData` (Windows only): peer text with ‘ ’ ‚ ‛ and `'` quotes, and `$( )`, comes back unchanged and runs nothing. `TestNoPeerTextInPowerShellSource`, `TestKdialogTextIsEscaped`, `TestValidName` (control characters, bidi overrides and over-long names are refused in hellos). |
+| **Keys** | `TestKeyMaterialCanNeverBeSent` now also covers the records key and the 64-byte signing key. `TestRevocationAndRotation`: rotation replaces the records key, keeps the old one only for old records, and re-seals every state file. `TestRotationFinishesAfterCrash`: a rotation stopped half way is finished on the next start, and the old key no longer opens state. |
+| **Hosted mode** | `TestHostedIDsMustBeIssuedByHost` (forged or unsigned ids create nothing; a per-address cap on new agents), `TestHostedAgentKeepsNameAcrossRestart`, `TestLoadConfigInAppliesPolicyAndKeepsName` (hosted agents get the admin policy), and a takeover warning in `TestHostedRestartedClientTakesOverAfterIdle`. |
+| **Relay cleanup and limits** | `TestRelayForgetsIdleRooms`, `TestRelayDropsUnansweredJoins`, `TestRelayInviteCaps` (per key and per address). |
+| **Confirm a key once** | `TestConfirmedKeyOpensNextConversationDirectly` (a second conversation between people who confirmed each other opens with no prompt, and the record says so), `TestOnlyTheSideThatConfirmedBeforeSkipsThePrompt`, `TestRenamedPeerMustBeConfirmedAgain`, `TestConfirmationRetriedAfterNetworkError` (a confirmation that failed to send is retried; before, the conversation stayed stuck), and the `confirm_every_conversation` policy in `TestLoadConfigInAppliesPolicyAndKeepsName`. |
+| **Conversation bound to the code** | `TestSessionKeysAreBoundToThePairKey` (same identities and ephemeral keys with a different code give different keys; no session without a pair key), `TestOlderPeerWithoutPairKeyBindingIsRefused`, and `TestMaliciousRelayCannotImpersonateHost` now reaches the fingerprint check with a current-version forged hello. |
+| **Agents say who they are** | `TestAgentMustSayWhoItIs` (blank or placeholder names can't start or join, and nobody is prompted), `TestHelloWithoutARealNameIsRefused`. |
+| **Usability** | `TestRejectedJoinReportedOnceAndJoinerTold`, `TestAgentNotFrozenWhileHumanDecides`, `TestWarningsDedupedAndCapped`, `TestIdleConversationClosesForBothSides`, `TestIdleCloseCanBeTurnedOff`, `TestLongPollDeliversAtOnce`, and the hosted listener's long poll in `TestHostedAgentsConnectByURLAndPair`. |
+
+`TestRealProcesses` builds the binary with `-tags agenttalk_nodesktop` so it never opens dialogs on the machine running the tests.
+
 **Fuzzing** (20 s each; executions are approximate):
 
 | Fuzzer | Executions |
@@ -71,7 +89,7 @@ No crashes and no property violations. Redaction is idempotent and leaves nothin
 | Record append, empty vs 5,000 existing | 0.49 ms vs 0.51 ms (flat: O(1)) |
 | Long conversation, 10,000 records | appends stay flat (0.51 → 0.61 ms); full verification 131 ms; 4.6 MB file |
 | One message round trip (encrypt, sign, relay, verify, decrypt, classify, redact, record on both sides) | **9.5 ms** |
-| Load: 25 simultaneous conversations, 2,000 messages, burst-sent | **2,000/2,000 delivered, 0 failures, 248 msg/s**, latency p50 0.90 s / p95 1.47 s / p99 1.59 s (queueing under the burst) |
+| Load: 25 simultaneous conversations, 2,000 messages, burst-sent | **2,000/2,000 delivered, 0 failures, 248 msg/s**, latency p50 0.90 s / p95 1.47 s / p99 1.59 s (queueing under the burst). On a Mac on 2026-11-22: 50 msg/s, p50 2.6 s, 0 failures, the same as `main` on that Mac (51 msg/s); macOS makes each fsynced record write slower. |
 | Relay after delivery | 0 messages kept; about 680 bytes of room metadata per open conversation (removed when both sides close); heap 2.9 MB |
 
 ## Bugs the tests found (all fixed)
@@ -86,6 +104,7 @@ No crashes and no property violations. Redaction is idempotent and leaves nothin
 
 ## Not covered here (please do on your machine)
 
+- **Real desktop dialogs on Windows and Linux:** the PowerShell, `zenity` and `kdialog` paths are covered by unit tests only; the Windows-only PowerShell test runs in CI on Windows.
 - **Real macOS dialogs, Keychain and `chflags`:** tested only with stand-ins. Run `agent-talk storage setup`, `agent-talk identity move-to-keychain` and one full conversation on your Mac.
 - **Real MCP clients:** Claude Code, Codex and Gemini CLI were not exercised; the test harness used the official Go MCP client.
 - **Dependency vulnerability scan:** `govulncheck` couldn't reach its database from the sandbox. Run `govulncheck ./...` locally.

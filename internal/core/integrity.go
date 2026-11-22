@@ -206,7 +206,7 @@ func tamperedID(name string) string {
 // warnTamper shows the tamper warning to the human on every channel.
 func (a *Agent) warnTamper(id, reason string) {
 	a.mu.Lock()
-	a.pendingWarns = append(a.pendingWarns, TamperWarning+" (conversation "+id+"; closed immediately; detail: "+Redact(reason)+")")
+	a.warn(TamperWarning + " (conversation " + id + "; closed immediately; detail: " + Redact(reason) + ")")
 	a.mu.Unlock()
 	a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "⚠️ Someone is trying to modify the conversation", Message: TamperWarning, ConversationID: id})
 	Alert("Agent Talk security warning", TamperWarning+"\n\nConversation: "+id)

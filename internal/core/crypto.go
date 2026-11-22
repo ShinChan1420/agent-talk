@@ -6,9 +6,13 @@
 //   - Pairing:      the invite code carries a 128-bit secret and the host's
 //     identity fingerprint. Hellos are sealed with a key derived from the
 //     secret, signed with each side's identity key, and bound to each other.
-//   - Session:      root = HKDF(DH(s,s) || DH(e,e) || DH(s_h,e_j) || DH(e_h,s_j)).
-//     Ephemeral keys are wiped after pairing (forward secrecy for the session
-//     against later theft of identity keys).
+//   - Session:      root = HKDF(DH(s,s) || DH(e,e) || DH(s_h,e_j) || DH(e_h,s_j) || PSK),
+//     where PSK is derived from the one-time code's pair key (as in Noise or
+//     WireGuard pre-shared keys). Reading a conversation takes the X25519
+//     secrets AND the code, which only the two people exchanged; every
+//     conversation has a new code, so a new PSK. Ephemeral keys and the pair
+//     key are wiped after pairing (forward secrecy for the session against
+//     later theft of identity keys).
 //   - Messages:     one symmetric hash-ratchet chain per direction; every
 //     message gets a fresh key that is deleted after use. AES-256-GCM
 //     AEAD with associated data binding room, sender and sequence number,
@@ -61,9 +65,15 @@ type Identity struct {
 	DHSK    *ecdh.PrivateKey   `json:"-"`
 	DHPK    *ecdh.PublicKey    `json:"-"`
 	Created string             `json:"created"`
-	// RecordsKey protects local state and records. It survives identity
-	// rotation so old records stay readable.
-	RecordsKey []byte `json:"-"`
+	// RecordsKey protects local state and records. Identity rotation makes a
+	// new one; the old ones are kept in RetiredRecordsKeys only to read
+	// records written before the rotation.
+	RecordsKey         []byte   `json:"-"`
+	RetiredRecordsKeys [][]byte `json:"-"`
+	// ResealFrom is set between a rotation and the moment every state file
+	// has been re-sealed under the new key (finished on the next start if the
+	// process stopped half way).
+	ResealFrom []byte `json:"-"`
 }
 
 func NewIdentity(name string) (*Identity, error) {

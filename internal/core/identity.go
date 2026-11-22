@@ -151,7 +151,9 @@ func (a *Agent) pinPeer(c *Conversation) {
 	if ct.NameConflict != "" {
 		warn = append(warn, "POSSIBLE IMPERSONATION: "+ct.NameConflict+". Do not trust this peer until your user verifies the safety number.")
 	}
-	if hasUnusualChars(c.PeerName) {
+	// Non-ASCII names are flagged, unless the human already confirmed this
+	// exact key under this exact name.
+	if hasUnusualChars(c.PeerName) && !(ct.Verified && ct.NameConflict == "") {
 		warn = append(warn, "the peer's name contains non-ASCII characters that may imitate another name")
 	}
 	c.PeerWarning = strings.Join(warn, " ")
@@ -217,7 +219,12 @@ func variants(b []byte) []string {
 func (a *Agent) secretMaterial() []string {
 	var out []string
 	out = append(out, variants(a.ID.SignSK.Seed())...)
+	out = append(out, variants(a.ID.SignSK)...) // the 64-byte form (seed + public key)
 	out = append(out, variants(a.ID.DHSK.Bytes())...)
+	// The records key opens every state file and record on this computer.
+	for _, k := range append([][]byte{a.ID.RecordsKey, a.Store.MacKey, a.Store.stateKey(), a.Store.recordsKey()}, a.ID.RetiredRecordsKeys...) {
+		out = append(out, variants(k)...)
+	}
 	convs, _ := a.Store.ListConversations()
 	for _, c := range convs {
 		for _, s := range []string{c.SendCK, c.RecvCK, c.PendingPairKey, c.PendingEphSK} {
@@ -329,7 +336,12 @@ func (a *Agent) RotateIdentity(ctx context.Context) (oldFP, newFP string, err er
 		return "", "", err
 	}
 	next.Created = time.Now().UTC().Format(time.RFC3339)
-	next.RecordsKey = a.ID.RecordsKey // keep old records and state readable
+	// A new records key too: whoever got the old one can no longer read or
+	// forge anything written from now on. The old key is kept only to read
+	// records written before today (sealed records cannot be rewritten in a
+	// locked folder).
+	next.RetiredRecordsKeys = append(append([][]byte{}, a.ID.RetiredRecordsKeys...), a.ID.RecordsKey)
+	next.ResealFrom = a.ID.RecordsKey
 	oldFP, newFP = FormatFingerprint(a.Fingerprint()), FormatFingerprint(Fingerprint(next.SignPK))
 	convs, _ := a.Store.ListConversations()
 	for _, c := range convs {
@@ -353,12 +365,31 @@ func (a *Agent) RotateIdentity(ctx context.Context) (oldFP, newFP string, err er
 	if _, f, err := a.Store.LoadIdentity(); err == nil && f.Storage != "" {
 		storage = f.Storage
 	}
+	// Save the new identity (still holding the old key in ResealFrom) before
+	// touching any state file, so a crash at any point can be finished later.
 	if err := a.Store.SaveIdentity(next, storage); err != nil {
+		return "", "", err
+	}
+	a.Store.OldMacKeys = append(a.Store.OldMacKeys, a.Store.MacKey)
+	if err := finishReseal(a.Store, next, storage); err != nil {
 		return "", "", err
 	}
 	Wipe(a.ID.SignSK)
 	a.ID = next
 	return oldFP, newFP, nil
+}
+
+// finishReseal re-seals every state file under id's records key and then
+// forgets the previous key. Safe to run again after a crash.
+func finishReseal(st *Store, id *Identity, storage string) error {
+	st.resealMac = StateKey(&Identity{RecordsKey: id.ResealFrom})
+	st.MacKey = StateKey(id)
+	if err := st.ResealAll(); err != nil {
+		return err
+	}
+	st.resealMac = nil
+	id.ResealFrom = nil
+	return st.SaveIdentity(id, storage)
 }
 
 // MoveIdentityToKeychain moves the private keys out of identity.json into

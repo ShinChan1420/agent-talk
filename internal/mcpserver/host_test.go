@@ -27,7 +27,7 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	rs := httptest.NewServer(must(relay.New(relay.Options{})))
 	t.Cleanup(rs.Close)
 	root := t.TempDir()
-	hs := httptest.NewServer(mcpserver.Host(context.Background(), root, rs.URL))
+	hs := httptest.NewServer(mcpserver.Host(hostCtx(t), root, rs.URL))
 	t.Cleanup(hs.Close)
 	if mcpserver.Desktop != nil {
 		t.Fatal("hosted mode would pop approval dialogs on the host's screen")
@@ -72,18 +72,32 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	if a.shown == "" || strings.Contains(out, a.shown) {
 		t.Fatalf("code not shown privately to the human: %s", out)
 	}
-	if !strings.Contains(out, "until curl -sf '"+aPending+"'") {
-		t.Fatalf("no 5-second background listener for this agent: %s", out)
+	if !strings.Contains(out, "until curl -sf --max-time 70 '"+aPending+"?wait=55'") {
+		t.Fatalf("no long-polling background listener for this agent: %s", out)
 	}
 	if p := pending(aPending); p != `{"pending":0}` {
 		t.Fatalf("nothing sent yet, but %s", p)
 	}
+	// The listener's long poll returns as soon as the join arrives, not on a timer.
+	waited := make(chan string, 1)
+	t0 := time.Now()
+	go func() { waited <- pending(aPending + "?wait=30") }()
+	time.Sleep(200 * time.Millisecond)
 	b.joinWith = a.shown
 	b.mustCall("establish_conversation", map[string]any{"user_request": "I would like to join a conversation", "your_name": "Alex's Codex", "wait_seconds": 1})
+	select {
+	case p := <-waited:
+		if p == `{"pending":0}` || time.Since(t0) > 10*time.Second {
+			t.Fatalf("long poll: %s after %v", p, time.Since(t0))
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("long poll did not return when the join arrived")
+	}
 	// The host's background listener sees the join without the agent being prompted.
 	if p := pending(aPending); p == `{"pending":0}` {
 		t.Fatalf("join not visible to the listener: %s", p)
 	}
+
 	if out := a.mustCall("check_messages", map[string]any{}); !strings.Contains(out, "REQUIRED BACKGROUND LISTENER") {
 		t.Fatalf("open conversation without a listen cue: %s", out)
 	}
@@ -154,7 +168,7 @@ func TestHostedRestartedClientTakesOverAfterIdle(t *testing.T) {
 	defer func() { mcpserver.SessionIdle = old }()
 	rs := httptest.NewServer(must(relay.New(relay.Options{})))
 	t.Cleanup(rs.Close)
-	hs := httptest.NewServer(mcpserver.Host(context.Background(), t.TempDir(), rs.URL))
+	hs := httptest.NewServer(mcpserver.Host(hostCtx(t), t.TempDir(), rs.URL))
 	t.Cleanup(hs.Close)
 	url := strings.TrimSpace(string(must(io.ReadAll(must(http.Get(hs.URL + "/new")).Body))))
 	dial := func() *mcp.ClientSession {
@@ -164,9 +178,109 @@ func TestHostedRestartedClientTakesOverAfterIdle(t *testing.T) {
 		return cs
 	}
 	crashed := dial() // never closed, like a client that exited
-	must(crashed.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}))
+	first := must(crashed.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}))
+	if strings.Contains(first.Content[0].(*mcp.TextContent).Text, "SESSION TAKEOVER") {
+		t.Fatal("first client warned about a takeover")
+	}
 	time.Sleep(time.Second)
-	if _, err := dial().CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}); err != nil {
+	next := dial()
+	res, err := next.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"})
+	if err != nil {
 		t.Fatalf("restarted client still locked out: %v", err)
 	}
+	// The takeover is reported once, so the user hears about it.
+	if !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "SESSION TAKEOVER") {
+		t.Fatalf("takeover not reported: %v", res.Content[0].(*mcp.TextContent).Text)
+	}
+	again := must(next.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}))
+	if strings.Contains(again.Content[0].(*mcp.TextContent).Text, "SESSION TAKEOVER") {
+		t.Fatal("takeover notice repeated")
+	}
+}
+
+// Only ids handed out by /new create agents, and one address cannot create
+// agents without limit.
+func TestHostedIDsMustBeIssuedByHost(t *testing.T) {
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	old := mcpserver.NewAgentsPerHour
+	mcpserver.NewAgentsPerHour = 2
+	defer func() { mcpserver.NewAgentsPerHour = old }()
+	rs := httptest.NewServer(must(relay.New(relay.Options{})))
+	t.Cleanup(rs.Close)
+	root := t.TempDir()
+	hs := httptest.NewServer(mcpserver.Host(hostCtx(t), root, rs.URL))
+	t.Cleanup(hs.Close)
+	newURL := func() string {
+		return strings.TrimSpace(string(must(io.ReadAll(must(http.Get(hs.URL + "/new")).Body))))
+	}
+	dial := func(url string) error {
+		cs, err := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil).
+			Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: url}, nil)
+		if err == nil {
+			t.Cleanup(func() { cs.Close() })
+		}
+		return err
+	}
+	good := newURL()
+	id := good[strings.LastIndex(good, "/")+1:]
+	if len(id) != 48 {
+		t.Fatalf("id %q is not signed", id)
+	}
+	forged := []string{strings.Repeat("a", 32), strings.Repeat("a", 48), id[:47] + string("0123456789abcdef"[(strings.IndexByte("0123456789abcdef", id[47])+1)%16])}
+	for _, f := range forged {
+		if dial(hs.URL+"/mcp/"+f) == nil {
+			t.Fatalf("forged id %q created an agent", f)
+		}
+		if _, err := os.Stat(filepath.Join(root, f)); err == nil {
+			t.Fatalf("forged id %q left a folder", f)
+		}
+	}
+	if err := dial(good); err != nil {
+		t.Fatalf("issued id refused: %v", err)
+	}
+	if err := dial(good); err != nil { // reconnecting to an existing agent is not a new agent
+		t.Fatalf("existing agent refused: %v", err)
+	}
+	if err := dial(newURL()); err != nil {
+		t.Fatalf("second agent refused: %v", err)
+	}
+	if dial(newURL()) == nil {
+		t.Fatal("third new agent from one address within the hour was allowed")
+	}
+}
+
+// A hosted agent keeps the name its user chose when the host restarts.
+func TestHostedAgentKeepsNameAcrossRestart(t *testing.T) {
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	rs := httptest.NewServer(must(relay.New(relay.Options{})))
+	t.Cleanup(rs.Close)
+	root := t.TempDir()
+	h1 := httptest.NewServer(mcpserver.Host(hostCtx(t), root, rs.URL))
+	url := strings.TrimSpace(string(must(io.ReadAll(must(http.Get(h1.URL + "/new")).Body))))
+	id := url[strings.LastIndex(url, "/")+1:]
+	cs := must(mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil).
+		Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: url}, nil))
+	// No prompts in this client: the invite is blocked, but the name is saved first.
+	must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "establish_conversation",
+		Arguments: map[string]any{"user_request": "I would like to start a conversation", "your_name": "Shin's Claude"}}))
+	cs.Close()
+	h1.Close()
+
+	h2 := httptest.NewServer(mcpserver.Host(hostCtx(t), root, rs.URL))
+	t.Cleanup(h2.Close)
+	cs2 := must(mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil).
+		Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: h2.URL + "/mcp/" + id}, nil))
+	t.Cleanup(func() { cs2.Close() })
+	out := must(cs2.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"})).Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(out, `"your_name": "Shin's Claude"`) {
+		t.Fatalf("name lost across restart: %s", out)
+	}
+}
+
+// hostCtx stops the host's background watchers before the test servers
+// close, so no long poll keeps a test server waiting.
+func hostCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return ctx
 }

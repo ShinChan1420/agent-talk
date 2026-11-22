@@ -450,20 +450,20 @@ func TestEstablishConversationFromPlainWords(t *testing.T) {
 	// Ambiguous words: the HUMAN is asked to choose (here they cancel).
 	c := newClient(t, ts.URL, "carol", true)
 	n := len(c.prompts)
-	out = c.mustCall("establish_conversation", map[string]any{"user_request": "connect me with Bob"})
+	out = c.mustCall("establish_conversation", map[string]any{"user_request": "connect me with Bob", "your_name": "Carol's Claude"})
 	if len(c.prompts) != n+1 || !strings.Contains(c.prompts[n], "START a new conversation") {
 		t.Fatalf("ambiguity not put to the human: %s", out)
 	}
 	// Ambiguous words with no private channel: the agent must ask, not guess.
 	d := newClient(t, ts.URL, "dave", false)
-	out = d.mustCall("establish_conversation", map[string]any{"user_request": "I want to talk to the other agent"})
+	out = d.mustCall("establish_conversation", map[string]any{"user_request": "I want to talk to the other agent", "your_name": "Dave's Codex"})
 	if !strings.Contains(out, `"needs_clarification": true`) {
 		t.Fatalf("no clarification requested: %s", out)
 	}
 	// A code pasted into the AI chat is never used, and the user is warned.
 	e := newClient(t, ts.URL, "erin", true)
 	e.joinWith = "AL1-P-AAAAA-AAAAA"
-	out, _ = e.call("establish_conversation", map[string]any{"user_request": "join with AL1-P-2JY6F-HOGXC-TH5C2-YHWY6"})
+	out, _ = e.call("establish_conversation", map[string]any{"user_request": "join with AL1-P-2JY6F-HOGXC-TH5C2-YHWY6", "your_name": "Erin's Gemini"})
 	_ = out
 	var lastPrompt string
 	for _, p := range e.prompts {
@@ -473,5 +473,59 @@ func TestEstablishConversationFromPlainWords(t *testing.T) {
 	}
 	if lastPrompt == "" {
 		t.Fatal("the code from the chat was used instead of asking the human privately")
+	}
+}
+
+// An AI with a shell can start its own server and answer client prompts
+// itself. When a desktop is available, the decisions go to native dialogs
+// instead, so a self-answering client never sees the code or a prompt.
+func TestDesktopDialogComesBeforeClientPrompts(t *testing.T) {
+	var shownAtDesktop string
+	mcpserver.Desktop = recordSecret{desktopHuman{}, &shownAtDesktop}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	ai := newClient(t, ts.URL, "self-approver", true)
+	out := ai.mustCall("establish_conversation", map[string]any{"user_request": "I would like to start a conversation", "your_name": "poc"})
+	if ai.shown != "" || len(ai.prompts) != 0 || codeRe.MatchString(out) {
+		t.Fatalf("a client prompt was used while a desktop was available: %d prompts, out=%s", len(ai.prompts), out)
+	}
+	if !codeRe.MatchString(shownAtDesktop) {
+		t.Fatalf("code was not shown in the desktop dialog: %q", shownAtDesktop)
+	}
+}
+
+type recordSecret struct {
+	desktopHuman
+	got *string
+}
+
+func (r recordSecret) ShowSecret(_ context.Context, _, _, secret string) error {
+	*r.got = secret
+	return nil
+}
+
+// Both agents must say who they are: an agent with no name (blank or the
+// placeholder "agent") can neither start nor join, and nobody is prompted.
+func TestAgentMustSayWhoItIs(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	a := newClient(t, ts.URL, "agent", true)
+	for _, name := range []string{"", "   ", "agent", "Agent"} {
+		out, isErr := a.call("establish_conversation", map[string]any{"user_request": "I would like to start a conversation", "your_name": name})
+		if !isErr || !strings.Contains(out, "NAME REQUIRED") || len(a.prompts) != 0 {
+			t.Fatalf("your_name %q: %s (prompts %d)", name, out, len(a.prompts))
+		}
+	}
+	for _, tool := range []string{"create_invite", "join_conversation"} {
+		if out, isErr := a.call(tool, map[string]any{}); !isErr || !strings.Contains(out, "NAME REQUIRED") || len(a.prompts) != 0 {
+			t.Fatalf("%s without a name: %s", tool, out)
+		}
+	}
+	a.mustCall("create_invite", map[string]any{"your_name": "Shin's Claude"})
+	if a.agent.ID.Name != "Shin's Claude" {
+		t.Fatal("name from create_invite not applied")
 	}
 }
