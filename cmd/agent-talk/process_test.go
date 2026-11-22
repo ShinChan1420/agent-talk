@@ -51,7 +51,7 @@ func (h *humanSide) handle(ctx context.Context, req *mcp.ElicitRequest) (*mcp.El
 	switch {
 	case strings.Contains(msg, "Your one-time invite code"):
 		h.shown = regexp.MustCompile(`AL1-[PEU]-[A-Z2-7-]+`).FindString(msg)
-		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
+		return &mcp.ElicitResult{Action: "accept"}, nil
 	case strings.Contains(msg, "Paste the one-time code"):
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": h.joinWith}}, nil
 	case strings.Contains(string(schema), `"answer"`) && strings.Contains(msg, "records be kept"):

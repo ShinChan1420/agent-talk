@@ -9,7 +9,7 @@ go test -run '^$' -bench . -benchmem ./internal/core    # micro-benchmarks
 go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuzzer at a time
 ```
 
-**Update, 2026-11-22 (security fixes, v0.4.0):** run on macOS with Go 1.24. `go test -race ./...` passes, with 79 top-level tests. The new tests are listed under "Added with the security fixes" below. The fuzzing and performance figures are still from the 2026-11-19 run.
+**Update, 2026-11-22 (security fixes, v0.4.0):** run on macOS with Go 1.24. `go test -race ./...` passes, with 82 top-level tests. The new tests are listed under "Added with the security fixes" below. The fuzzing and performance figures are still from the 2026-11-19 run.
 
 **Totals (2026-11-19 run):**
 - 44 top-level tests pass (some, listed below, were extended afterwards). On top of those, there are 17 sub-cases: 7 ways of tampering with files and 10 malicious envelopes.
@@ -62,6 +62,7 @@ go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuz
 | **Confirm a key once** | `TestConfirmedKeyOpensNextConversationDirectly` (a second conversation between people who confirmed each other opens with no prompt, and the record says so), `TestOnlyTheSideThatConfirmedBeforeSkipsThePrompt`, `TestRenamedPeerMustBeConfirmedAgain`, `TestConfirmationRetriedAfterNetworkError` (a confirmation that failed to send is retried; before, the conversation stayed stuck), and the `confirm_every_conversation` policy in `TestLoadConfigInAppliesPolicyAndKeepsName`. |
 | **Conversation bound to the code** | `TestSessionKeysAreBoundToThePairKey` (same identities and ephemeral keys with a different code give different keys; no session without a pair key), `TestOlderPeerWithoutPairKeyBindingIsRefused`, and `TestMaliciousRelayCannotImpersonateHost` now reaches the fingerprint check with a current-version forged hello. |
 | **Agents say who they are** | `TestAgentMustSayWhoItIs` (blank or placeholder names can't start or join, and nobody is prompted), `TestHelloWithoutARealNameIsRefused`. |
+| **Code prompt** | `TestCodePromptShowsWholeCodeWithNothingToFill` (instructions first, the code alone on the last line, nothing to fill in), `TestDecliningCodePromptRevokesInvite`, `TestCodePromptFallsBackForStrictClients`. |
 | **Usability** | `TestRejectedJoinReportedOnceAndJoinerTold`, `TestAgentNotFrozenWhileHumanDecides`, `TestWarningsDedupedAndCapped`, `TestIdleConversationClosesForBothSides`, `TestIdleCloseCanBeTurnedOff`, `TestLongPollDeliversAtOnce`, and the hosted listener's long poll in `TestHostedAgentsConnectByURLAndPair`. |
 
 `TestRealProcesses` builds the binary with `-tags agenttalk_nodesktop` so it never opens dialogs on the machine running the tests.

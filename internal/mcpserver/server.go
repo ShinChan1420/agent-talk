@@ -98,9 +98,24 @@ func (e elicit) AskText(ctx context.Context, title, detail, label string) (strin
 	return s, true, nil
 }
 
+// ShowSecret shows the code in a prompt with nothing to fill in: the person
+// copies it and presses Accept. The instructions come first and the code
+// last, on a line of its own, so a client that shortens long prompts never
+// hides it. Decline revokes the invite.
 func (e elicit) ShowSecret(ctx context.Context, title, detail, secret string) error {
-	_, err := e.ask(ctx, "Agent Talk: "+title+"\n\n    "+secret+"\n\n"+detail, choice("done", "I have copied the code", "done"))
-	return err
+	msg := "Agent Talk: " + title + ". " + detail + "\n\n" + secret
+	res, err := e.ask(ctx, msg, map[string]any{"type": "object", "properties": map[string]any{}})
+	if err != nil && !errors.Is(err, core.ErrNoApprover) && ctx.Err() == nil {
+		// A client that cannot show a prompt without fields: one choice instead.
+		res, err = e.ask(ctx, msg, choice("done", "I have copied the code", "done"))
+	}
+	if err != nil {
+		return err
+	}
+	if res.Action != "accept" {
+		return core.ErrCancelled
+	}
+	return nil
 }
 
 func (e elicit) Choose(ctx context.Context, title, detail string, options []string) (string, bool, error) {
@@ -254,8 +269,12 @@ func startFlow(ctx context.Context, a *core.Agent, h core.Chain, mode, forContac
 	code := inv.Code
 	inv.Code = ""
 	err = h.ShowSecret(ctx, "Your one-time invite code",
-		"Give this code to the ONE person you want to talk to, over a channel you trust (phone, in person, a chat you already use). It works once and expires at "+
-			time.Unix(inv.ExpiresAt, 0).Format("15:04 Jan 2")+". Do not paste it into an AI chat.", code)
+		"Copy it and send it to the ONE person you want to talk to (phone, in person or a chat you already use), never to an AI. It works once and expires at "+
+			time.Unix(inv.ExpiresAt, 0).Format("15:04 Jan 2")+". Then press Accept.", code)
+	if errors.Is(err, core.ErrCancelled) {
+		_ = a.RevokeInvite(ctx, inv.InviteID)
+		return nil, errors.New("your user declined the invite code, so the invite was revoked and nothing was started. Start again if they want a new code")
+	}
 	if err != nil {
 		_ = a.RevokeInvite(ctx, inv.InviteID)
 		return nil, errors.New("BLOCKED: there is no private way to show the code to your user here (no client prompt or desktop dialog), so the invite was cancelled. The code is never given to the agent")
@@ -311,9 +330,31 @@ func listenCue(pendingURL string) string {
 	if pendingURL == "" {
 		return "KEEP LISTENING: handle anything here, then call check_messages again with wait_seconds=55. Do not end your turn while a conversation is open."
 	}
-	return "REQUIRED BACKGROUND LISTENER: keep exactly ONE background job running that ends when something arrives, e.g. in Claude Code a Bash call with run_in_background=true: " +
-		`until curl -sf --max-time 70 '` + pendingURL + `?wait=55' | grep -q '"pending":[1-9]'; do sleep 1; done` +
-		" . When it ends, call check_messages, handle everything, then start it again. No background jobs in your client? Call check_messages with wait_seconds=55 back to back instead."
+	return "REQUIRED BACKGROUND LISTENER: keep exactly ONE background job running, e.g. in Claude Code a Bash call with run_in_background=true: " +
+		listenCommand(pendingURL) +
+		" . It ends as soon as something arrives (or after 10 minutes). When it ends, call check_messages, handle everything, then start it again. No background jobs in your client? Call check_messages with wait_seconds=55 back to back instead."
+}
+
+// listenCommand is one plain command (no loop, no quotes), so a single
+// client permission rule can allow it.
+func listenCommand(pendingURL string) string {
+	return fmt.Sprintf("curl -sf --max-time %d %s/wait", int(ListenerWait.Seconds())+10, pendingURL)
+}
+
+// clientSetup is what the USER allows once in their AI client, so the
+// client's own safety checks do not block Agent Talk's tools or the listener
+// midway. Agent Talk still asks the person for every decision itself.
+func clientSetup(pendingURL string) map[string]any {
+	rules := []string{"mcp__agent-talk"}
+	if pendingURL != "" {
+		cmd := listenCommand(pendingURL)
+		rules = append(rules, "Bash("+cmd[:strings.LastIndex(cmd, "/pending/")+len("/pending/")]+":*)")
+	}
+	return map[string]any{
+		"claude_code_allow_rules": rules,
+		"how": "Your USER adds these once (you cannot): in Claude Code type /permissions, open Allow, choose Add a new rule and enter each rule; or add them to permissions.allow in ~/.claude/settings.json. " +
+			"Other clients: allow the agent-talk tools and the listen command in their permission settings. Agent Talk still asks your user for every decision itself.",
+	}
 }
 
 func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Server {
@@ -373,6 +414,7 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 				out["your_org"] = a.Cert.OrgID
 			}
 			out["listen"] = listen
+			out["client_setup"] = clientSetup(pendingURL)
 			if takeNotice(notice) {
 				out["update_notice"] = updateNotice
 			}
@@ -744,7 +786,7 @@ const updateNotice = "AGENT TALK WAS UPDATED (v" + Version + "). Tell your user,
 	"2) A conversation with no message for idle_close_minutes (see whoami; default 3) and no open request now closes for both sides. " +
 	"A key your user confirmed once is now confirmed automatically when the same agent pairs again; follow \"next\" after a join. " +
 	"your_name is now required when starting or joining: say who you are, e.g. \"Shin's Claude\". " +
-	"3) So the listener runs without permission prompts, your user can allow the agent-talk tools and the listen command in their client's settings; you cannot do that for them."
+	"3) So the listener runs without permission prompts, show your user client_setup from whoami: they allow those rules once in their client (this stops, for example, Claude Code's auto mode blocking confirm_peer); you cannot do that for them."
 
 // takeNotice reports true the first time it is called for this agent since the server started.
 func takeNotice(seen *atomic.Bool) bool { return seen != nil && seen.CompareAndSwap(false, true) }

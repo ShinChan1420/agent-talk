@@ -37,6 +37,9 @@ type Approver interface {
 	ShowSecret(ctx context.Context, title, detail, secret string) error
 }
 
+// ErrCancelled: the person declined or closed the prompt.
+var ErrCancelled = errors.New("your user cancelled")
+
 var ErrNoApprover = errors.New("no way to ask the human: the MCP client cannot show prompts and no desktop dialog is available")
 
 // Chain tries approvers in order, skipping ones that are unavailable.

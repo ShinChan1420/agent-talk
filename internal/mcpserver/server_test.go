@@ -3,6 +3,7 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -80,7 +81,7 @@ func (c *client) elicit(ctx context.Context, req *mcp.ElicitRequest) (*mcp.Elici
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": d}}, nil
 	case strings.Contains(req.Params.Message, "Your one-time invite code"):
 		c.shown = codeRe.FindString(req.Params.Message)
-		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
+		return &mcp.ElicitResult{Action: "accept"}, nil
 	case strings.Contains(string(schema), `"choice"`):
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"choice": "Cancel"}}, nil
 	case strings.Contains(req.Params.Message, "Paste the one-time code"):
@@ -527,5 +528,91 @@ func TestAgentMustSayWhoItIs(t *testing.T) {
 	a.mustCall("create_invite", map[string]any{"your_name": "Shin's Claude"})
 	if a.agent.ID.Name != "Shin's Claude" {
 		t.Fatal("name from create_invite not applied")
+	}
+}
+
+// promptClient connects an agent to a client whose prompts are answered by h.
+func promptClient(t *testing.T, relayURL string, h func(*mcp.ElicitRequest) (*mcp.ElicitResult, error)) (*mcp.ClientSession, *core.Agent) {
+	t.Helper()
+	cfg := core.DefaultConfig()
+	cfg.AgentName, cfg.DataDir, cfg.RelayURL = "Shin's Claude", filepath.Join(t.TempDir(), "a"), relayURL
+	a := must(core.OpenAgent(cfg))
+	must(a.SetupStorage(context.Background(), desktopHuman{folder: t.TempDir()}))
+	st, ct := mcp.NewInMemoryTransports()
+	must(mcpserver.New(a).Connect(context.Background(), st, nil))
+	cs := must(mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, &mcp.ClientOptions{
+		ElicitationHandler: func(_ context.Context, r *mcp.ElicitRequest) (*mcp.ElicitResult, error) { return h(r) }}).Connect(context.Background(), ct, nil))
+	t.Cleanup(func() { cs.Close() })
+	return cs, a
+}
+
+// The code prompt has nothing to fill in, and the code is alone on the last
+// line, so a client that shortens long prompts never hides it.
+func TestCodePromptShowsWholeCodeWithNothingToFill(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	var msgs []string
+	var schemas []string
+	cs, _ := promptClient(t, ts.URL, func(r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		msgs = append(msgs, r.Params.Message)
+		schemas = append(schemas, string(must(json.Marshal(r.Params.RequestedSchema))))
+		return &mcp.ElicitResult{Action: "accept"}, nil
+	})
+	must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_invite", Arguments: map[string]any{}}))
+	if len(msgs) != 1 {
+		t.Fatalf("%d prompts", len(msgs))
+	}
+	lines := strings.Split(msgs[0], "\n")
+	if last := lines[len(lines)-1]; !regexp.MustCompile(`^AL1-[PEU]-[A-Z2-7-]+$`).MatchString(last) {
+		t.Fatalf("code is not alone on the last line: %q", last)
+	}
+	if !strings.Contains(lines[0], "never to an AI") || !strings.Contains(lines[0], "expires") {
+		t.Fatalf("instructions should come first: %q", lines[0])
+	}
+	if strings.Contains(schemas[0], `"required"`) || strings.Contains(schemas[0], `"enum"`) {
+		t.Fatalf("the code prompt asks the person to fill something in: %s", schemas[0])
+	}
+}
+
+// Declining the code prompt revokes the invite.
+func TestDecliningCodePromptRevokesInvite(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	cs, a := promptClient(t, ts.URL, func(*mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		return &mcp.ElicitResult{Action: "decline"}, nil
+	})
+	res := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_invite", Arguments: map[string]any{}}))
+	if out := res.Content[0].(*mcp.TextContent).Text; !res.IsError || !strings.Contains(out, "revoked") {
+		t.Fatalf("decline: %s", out)
+	}
+	if _, live := a.List(); len(live) != 0 {
+		t.Fatal("a declined invite is still live")
+	}
+}
+
+// A client that cannot show a prompt without fields gets one choice instead.
+func TestCodePromptFallsBackForStrictClients(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	n := 0
+	cs, a := promptClient(t, ts.URL, func(r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		n++
+		if s := string(must(json.Marshal(r.Params.RequestedSchema))); !strings.Contains(s, `"done"`) {
+			return nil, errors.New("schema must have at least one property")
+		}
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
+	})
+	res := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_invite", Arguments: map[string]any{}}))
+	if res.IsError || n != 2 {
+		t.Fatalf("fallback failed after %d prompts: %s", n, res.Content[0].(*mcp.TextContent).Text)
+	}
+	if _, live := a.List(); len(live) != 1 {
+		t.Fatal("invite not live after the fallback prompt")
 	}
 }
