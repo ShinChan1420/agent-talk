@@ -190,14 +190,16 @@ type joinIn struct {
 type checkIn struct {
 	ConversationID string `json:"conversation_id,omitempty" jsonschema:"conversation to check; empty = all"`
 	WaitSeconds    int    `json:"wait_seconds,omitempty" jsonschema:"long-poll up to this many seconds for new messages (max 55)"`
+	A2A            bool   `json:"a2a,omitempty" jsonschema:"also return each message as an A2A v1.0 Message (plus a Task for results)"`
 }
 
 type sendIn struct {
-	ConversationID string `json:"conversation_id"`
-	Kind           string `json:"kind" jsonschema:"request (ask the peer to do something), note (information only) or result (report back on a request; set in_reply_to)"`
-	Subject        string `json:"subject,omitempty"`
-	Body           string `json:"body"`
-	InReplyTo      string `json:"in_reply_to,omitempty" jsonschema:"message_id this replies to (required for result)"`
+	ConversationID string         `json:"conversation_id"`
+	Kind           string         `json:"kind" jsonschema:"request (ask the peer to do something), note (information only) or result (report back on a request; set in_reply_to)"`
+	Subject        string         `json:"subject,omitempty"`
+	Body           string         `json:"body"`
+	InReplyTo      string         `json:"in_reply_to,omitempty" jsonschema:"message_id this replies to (required for result)"`
+	Data           map[string]any `json:"data,omitempty" jsonschema:"optional structured content as a JSON object, sent as an A2A data part and checked exactly like the body"`
 
 	Goal               string   `json:"goal,omitempty" jsonschema:"request: the outcome you want and why"`
 	Deliverable        string   `json:"deliverable,omitempty" jsonschema:"request: what to hand back and in what format"`
@@ -549,7 +551,7 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 			return ok(res), nil, nil
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "check_messages", Description: "Pull new messages and identity confirmations, and accept pending joins. Each message is decrypted, verified, classified (request/note/result), risk-assessed and recorded (with sensitive values redacted).",
+	mcp.AddTool(s, &mcp.Tool{Name: "check_messages", Description: "Pull new messages and identity confirmations, and accept pending joins. Each message is decrypted, verified, classified (request/note/result), risk-assessed and recorded (with sensitive values redacted). Set a2a=true to also get each message in A2A v1.0 form.",
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: bptr(true)}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in checkIn) (*mcp.CallToolResult, any, error) {
 			res, err := a.Check(ctx, in.ConversationID, time.Duration(min(max(in.WaitSeconds, 0), 55))*time.Second)
@@ -562,6 +564,11 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 			if takeNotice(notice) {
 				res.Notice = updateNotice
 			}
+			if !in.A2A { // the same content again: only when asked for
+				for i := range res.Messages {
+					res.Messages[i].A2A = nil
+				}
+			}
 			b, _ := json.MarshalIndent(res, "", "  ")
 			if len(res.Messages) == 0 {
 				return text(string(b)), nil, nil
@@ -569,11 +576,11 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 			return text(peerBanner + string(b)), nil, nil
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "send_message", Description: "Send an end-to-end encrypted message (only after both humans confirmed identities). kind: request | note | result. For requests, add goal/deliverable/acceptance_criteria. Risky content asks your user; personal or sensitive information is blocked unless your user passes three warnings and types an acceptance sentence.",
+	mcp.AddTool(s, &mcp.Tool{Name: "send_message", Description: "Send an end-to-end encrypted message (only after both humans confirmed identities). kind: request | note | result. For requests, add goal/deliverable/acceptance_criteria. Optional data: a JSON object sent as an A2A data part (every message also travels as an A2A v1.0 Message inside the encryption). Risky content asks your user; personal or sensitive information is blocked unless your user passes three warnings and types an acceptance sentence.",
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: bptr(true)}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, any, error) {
 			r, err := a.Send(ctx, human(req), core.SendInput{ConversationID: in.ConversationID, Kind: in.Kind,
-				Subject: in.Subject, Body: in.Body, InReplyTo: in.InReplyTo, Spec: in.spec(), Report: in.report()})
+				Subject: in.Subject, Body: in.Body, InReplyTo: in.InReplyTo, Spec: in.spec(), Report: in.report(), Data: in.Data})
 			if err != nil {
 				return fail(err), nil, nil
 			}

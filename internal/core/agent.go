@@ -914,6 +914,11 @@ type Envelope struct {
 	SenderName string        `json:"sender_name"`
 	Spec       *RequestSpec  `json:"spec,omitempty"`
 	Report     *ResultReport `json:"report,omitempty"`
+	// Declined: a result answering a request the sender's human declined.
+	Declined bool `json:"declined,omitempty"`
+	// A2A is the same content as an A2A v1.0 Message (and Task for results);
+	// see a2a.go.
+	A2A *A2APayload `json:"a2a,omitempty"`
 }
 
 type SendInput struct {
@@ -924,6 +929,9 @@ type SendInput struct {
 	InReplyTo      string
 	Spec           *RequestSpec  // requests only
 	Report         *ResultReport // results only
+	// Data is structured content for the peer, sent as an A2A data part and
+	// checked exactly like the body.
+	Data map[string]any
 }
 
 type SendResult struct {
@@ -970,7 +978,12 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 	if strings.TrimSpace(in.Body) == "" {
 		return nil, errors.New("body is empty")
 	}
-	if n := len(in.Body) + len(in.Subject); n > a.Cfg.MaxBytes(c.Mode) {
+	var extra []any
+	if in.Data != nil {
+		extra = []any{in.Data}
+	}
+	dataText := a2aDataText(extra)
+	if n := len(in.Body) + len(in.Subject) + a2aDataSize(extra); n > a.Cfg.MaxBytes(c.Mode) {
 		return nil, fmt.Errorf("message is %d bytes; limit for %s conversations is %d", n, c.Mode, a.Cfg.MaxBytes(c.Mode))
 	}
 	var replyTo *RequestState
@@ -1012,7 +1025,7 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 		}
 	}
 
-	allText := in.Subject + "\n" + in.Body + "\n" + in.Spec.Text() + "\n" + in.Report.Text()
+	allText := in.Subject + "\n" + in.Body + "\n" + in.Spec.Text() + "\n" + in.Report.Text() + "\n" + dataText
 	if err := a.checkNoKeyMaterial(allText); err != nil {
 		a.record(c, Record{Event: "security", Direction: "out", Note: "blocked an outgoing message containing secret key material"})
 		return nil, err
@@ -1068,6 +1081,8 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 	env := Envelope{V: 1, ID: B64(RandomBytes(12)), Kind: in.Kind, Subject: in.Subject, Body: in.Body,
 		InReplyTo: in.InReplyTo, SentAt: time.Now().UTC().Format(time.RFC3339), SenderName: a.ID.Name,
 		Spec: in.Spec, Report: in.Report}
+	env.Declined = in.Kind == KindResult && replyTo != nil && replyTo.Status == StatusDeclined
+	env.A2A = a2aFor(c.RoomID, &env, extra)
 	plain, _ := json.Marshal(env)
 
 	seq, sig, ct, err := a.sealAndPost(ctx, c, plain)
@@ -1076,7 +1091,7 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 	}
 	ctHash := sha(ct)
 	rec := Record{Event: "sent", Direction: "out", From: a.ID.Name, MessageID: env.ID, Kind: in.Kind, TreatAs: in.Kind,
-		InReplyTo: in.InReplyTo, Subject: in.Subject, Body: in.Body, Spec: in.Spec, Report: in.Report, Risk: &risk, Seq: seq, CTSHA256: hex.EncodeToString(ctHash), SenderSig: sig}
+		InReplyTo: in.InReplyTo, Subject: in.Subject, Body: in.Body, Spec: in.Spec, Report: in.Report, A2AData: dataText, Risk: &risk, Seq: seq, CTSHA256: hex.EncodeToString(ctHash), SenderSig: sig}
 	if res.Approval != "" {
 		rec.Note = "sent with the user's approval"
 	}
@@ -1166,6 +1181,8 @@ type Incoming struct {
 	SentAt         string        `json:"sent_at"`
 	Spec           *RequestSpec  `json:"spec,omitempty"`
 	Report         *ResultReport `json:"report,omitempty"`
+	Data           []any         `json:"data,omitempty"` // structured data the peer sent (A2A data parts)
+	A2A            *A2APayload   `json:"a2a,omitempty"`  // the same message as A2A v1.0 (check_messages a2a=true)
 	Evaluation     *Evaluation   `json:"evaluation,omitempty"`
 	Sensitive      []Finding     `json:"sensitive,omitempty"`
 	Risk           Risk          `json:"risk"`
@@ -1272,6 +1289,15 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	if _, dup := c.Requests[env.ID]; dup {
 		return nil, errors.New("duplicate message id")
 	}
+	var extra []any
+	if ValidKind(env.Kind) {
+		// The A2A payload must say exactly what the envelope says.
+		if extra, err = a2aExtra(c.RoomID, &env); err != nil {
+			return nil, err
+		}
+	} else if env.A2A != nil {
+		return nil, errors.New("control message carries an A2A payload")
+	}
 	// commit
 	c.RecvCK, c.RecvSeq = B64(recvCK), recvSeq
 	if c.Skipped == nil {
@@ -1298,15 +1324,22 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	if env.Kind != KindRequest && in.InferredKind == KindRequest {
 		in.TreatAs, in.KindMismatch = KindRequest, true
 	}
-	in.Risk = AssessRisk(env.Subject + "\n" + env.Body + "\n" + env.Spec.Text() + "\n" + env.Report.Text())
 	var warn []string
 	if gap != "" {
 		warn = append(warn, gap)
 	}
-	if len(env.Body)+len(env.Subject) > a.Cfg.MaxBytes(c.Mode) {
+	dataText := a2aDataText(extra)
+	if len(env.Body)+len(env.Subject)+a2aDataSize(extra) > a.Cfg.MaxBytes(c.Mode) {
 		warn = append(warn, "message exceeds the size limit for this conversation mode")
 		in.Body = excerpt(in.Body, a.Cfg.MaxBytes(c.Mode))
+		if extra != nil {
+			warn = append(warn, "its structured data was dropped")
+			extra, dataText = nil, ""
+		}
 	}
+	in.Data = extra
+	in.A2A = a2aFor(c.RoomID, &env, extra)
+	in.Risk = AssessRisk(env.Subject + "\n" + env.Body + "\n" + env.Spec.Text() + "\n" + env.Report.Text() + "\n" + dataText)
 
 	switch in.TreatAs {
 	case KindRequest:
@@ -1332,6 +1365,8 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 					in.Evaluation = EvaluateResult(orig.Criteria, env.Report)
 				}
 				switch {
+				case env.Kind == KindResult && env.Declined:
+					orig.Status = StatusDeclined // the peer's human said no
 				case env.Report != nil && env.Report.Status == ReportNeedsInput:
 					orig.Status = StatusInputNeeded
 				case orig.Status == StatusAwaitingPeer || orig.Status == StatusInputNeeded:
@@ -1344,7 +1379,7 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 		warn = append(warn, "declared as a result but does not reference a request")
 	}
 	in.Guidance = guidanceFor(in)
-	if s := DetectSensitive(env.Subject + "\n" + env.Body + "\n" + env.Spec.Text() + "\n" + env.Report.Text()); len(s) > 0 {
+	if s := DetectSensitive(env.Subject + "\n" + env.Body + "\n" + env.Spec.Text() + "\n" + env.Report.Text() + "\n" + dataText); len(s) > 0 {
 		in.Sensitive = s
 		in.Guidance += " This message contains sensitive information (" + fmt.Sprint(len(s)) + " item(s)). It was NOT saved in the transcript. Do not repeat, store or forward it, and only use it for what your user approves."
 	}
@@ -1361,7 +1396,7 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	in.Guidance += contractGuidance(in)
 	a.record(c, Record{Event: "received", Direction: "in", From: c.PeerName, MessageID: env.ID, Kind: env.Kind,
 		InferredKind: in.InferredKind, TreatAs: in.TreatAs, InReplyTo: env.InReplyTo, Subject: env.Subject, Body: env.Body,
-		Spec: env.Spec, Report: env.Report, Evaluation: in.Evaluation,
+		Spec: env.Spec, Report: env.Report, A2AData: dataText, Evaluation: in.Evaluation,
 		Risk: &in.Risk, Status: in.Status, Seq: m.Seq, CTSHA256: hex.EncodeToString(sha(ct)), SenderSig: m.Sig})
 	a.notifyIncoming(c, in)
 	return in, nil
@@ -1724,6 +1759,7 @@ func (a *Agent) drain(conversationID string) *CheckResult {
 			if len(m.Body) > MaxBodyShownBytes {
 				cut := excerpt(m.Body, MaxBodyShownBytes)
 				m.Guidance += fmt.Sprintf(" NOTE: the body was %d bytes and only the first %d are shown to protect your context window. Ask the peer to split it, or read the rest with get_transcript.", len(m.Body), len(cut))
+				m.A2A.cutText(m.Body, cut)
 				m.Body = cut
 			}
 			if b, err := json.Marshal(m); err == nil && len(res.Messages) > 0 && used+len(b) > CheckBudgetBytes {

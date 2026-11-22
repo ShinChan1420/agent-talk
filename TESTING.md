@@ -9,7 +9,7 @@ go test -run '^$' -bench . -benchmem ./internal/core    # micro-benchmarks
 go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuzzer at a time
 ```
 
-**Update, 2026-11-22 (security fixes, v0.4.0):** run on macOS with Go 1.24. `go test -race ./...` passes, with 82 top-level tests. The new tests are listed under "Added with the security fixes" below. The fuzzing and performance figures are still from the 2026-11-19 run.
+**Update, 2026-11-22 (security fixes, v0.4.0):** run on macOS with Go 1.24. `go test -race ./...` passes, with 86 top-level tests. The new tests are listed under "Added with the security fixes" below. The fuzzing and performance figures are still from the 2026-11-19 run.
 
 **Totals (2026-11-19 run):**
 - 44 top-level tests pass (some, listed below, were extended afterwards). On top of those, there are 17 sub-cases: 7 ways of tampering with files and 10 malicious envelopes.
@@ -63,6 +63,7 @@ go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuz
 | **Conversation bound to the code** | `TestSessionKeysAreBoundToThePairKey` (same identities and ephemeral keys with a different code give different keys; no session without a pair key), `TestOlderPeerWithoutPairKeyBindingIsRefused`, and `TestMaliciousRelayCannotImpersonateHost` now reaches the fingerprint check with a current-version forged hello. |
 | **Agents say who they are** | `TestAgentMustSayWhoItIs` (blank or placeholder names can't start or join, and nobody is prompted), `TestHelloWithoutARealNameIsRefused`. |
 | **Code prompt** | `TestCodePromptShowsWholeCodeWithNothingToFill` (instructions first, the code alone on the last line, nothing to fill in), `TestDecliningCodePromptRevokesInvite`, `TestCodePromptFallsBackForStrictClients`. |
+| **A2A payloads** | `TestA2APayloadForRequestAndResult` (request as Message with taskId; result as Task with state and artifact; declined as `TASK_STATE_REJECTED`), `TestA2ADataIsCheckedLikeTheBody` (key material blocked, 3 red warnings for a password in `data`, nothing sensitive in either record, risky data needs approval, size limit), `TestA2APayloadThatDisagreesIsRejected` (different text or a hidden extra text part closes the conversation), `TestA2AOverMCP`. |
 | **Usability** | `TestRejectedJoinReportedOnceAndJoinerTold`, `TestAgentNotFrozenWhileHumanDecides`, `TestWarningsDedupedAndCapped`, `TestIdleConversationClosesForBothSides`, `TestIdleCloseCanBeTurnedOff`, `TestLongPollDeliversAtOnce`, and the hosted listener's long poll in `TestHostedAgentsConnectByURLAndPair`. |
 
 `TestRealProcesses` builds the binary with `-tags agenttalk_nodesktop` so it never opens dialogs on the machine running the tests.

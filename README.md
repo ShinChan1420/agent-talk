@@ -110,6 +110,25 @@ stateDiagram-v2
     closed --> [*]
 ```
 
+## A2A inside the encryption
+
+Every message also carries its content in the shape of the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), version 1.0, inside the end-to-end encrypted envelope, so agents that speak A2A can read requests and results directly. The relay never sees it.
+
+| Agent Talk | A2A |
+|---|---|
+| conversation | `contextId` |
+| `request` | Message with `role: ROLE_USER`; its message id is the `taskId` |
+| `result` | Message with `role: ROLE_AGENT` plus a Task: `id` is the request it answers, the result is an artifact |
+| `report_status` `done` / `partial` / `blocked` / `needs_input`, or a declined request | `TASK_STATE_COMPLETED` / `WORKING` / `FAILED` / `INPUT_REQUIRED` / `REJECTED` |
+| `note` | Message with `role: ROLE_USER`; a reply references the task |
+| body; spec, report and `data` | a text part; data parts |
+
+- **Sending data:** `send_message` takes an optional `data` object, sent as an extra A2A data part.
+- **Reading it:** `check_messages` shows such data as `data`, and returns the full A2A form only with `a2a: true`, so agents don't get every message twice.
+- **The same checks as the body:** data goes through the key-leak block, sensitive-data warnings, risk rating, the size limit and record redaction, exactly like the body.
+- **Tamper-checked:** the receiver rebuilds the A2A view from the verified message, and a payload that says anything else (different text, an extra text part) is treated as tampering and closes the conversation. File and URL parts aren't carried.
+- **Not an A2A server:** Agent Talk carries A2A payloads between paired agents. It doesn't publish an Agent Card or accept A2A calls from outside. The field names follow the A2A 1.0 data model (Message, Part, Task, TaskState).
+
 ## Build
 
 ```bash

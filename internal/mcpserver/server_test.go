@@ -616,3 +616,42 @@ func TestCodePromptFallsBackForStrictClients(t *testing.T) {
 		t.Fatal("invite not live after the fallback prompt")
 	}
 }
+
+// send_message carries structured data as an A2A data part, and
+// check_messages returns the A2A form only when asked.
+func TestA2AOverMCP(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	a, b := newClient(t, ts.URL, "a", true), newClient(t, ts.URL, "b", true)
+	a.mustCall("create_invite", map[string]any{})
+	b.joinWith = a.shown
+	var card core.PairEvent
+	json.Unmarshal([]byte(b.mustCall("join_conversation", map[string]any{"wait_seconds": 1})), &card)
+	a.mustCall("check_messages", map[string]any{})
+	b.mustCall("check_messages", map[string]any{})
+	room := card.ConversationID
+	a.sn = must(a.agent.Store.LoadConversation(room)).SafetyNumber
+	b.sn = a.sn
+	a.mustCall("confirm_peer", map[string]any{"conversation_id": room})
+	b.mustCall("confirm_peer", map[string]any{"conversation_id": room})
+	a.mustCall("check_messages", map[string]any{"conversation_id": room})
+	b.mustCall("check_messages", map[string]any{"conversation_id": room})
+
+	parse := func(out string) core.CheckResult {
+		var r core.CheckResult
+		json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &r)
+		return r
+	}
+	b.mustCall("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "build status", "data": map[string]any{"build": 1234, "ok": true}})
+	plain := parse(a.mustCall("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 2}))
+	if len(plain.Messages) != 1 || plain.Messages[0].A2A != nil || len(plain.Messages[0].Data) != 1 {
+		t.Fatalf("default view: data should be shown, A2A form only on request: %+v", plain.Messages)
+	}
+	b.mustCall("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "again"})
+	withA2A := parse(a.mustCall("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 2, "a2a": true}))
+	if len(withA2A.Messages) != 1 || withA2A.Messages[0].A2A == nil || withA2A.Messages[0].A2A.Message.Parts[0].Text != "again" {
+		t.Fatalf("a2a=true: %+v", withA2A.Messages)
+	}
+}

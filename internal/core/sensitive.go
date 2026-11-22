@@ -237,7 +237,7 @@ func redactAll(xs []string) []string {
 // RedactRecord strips sensitive values from everything a transcript record
 // stores. Applied to every record before it is written.
 func RedactRecord(r Record) Record {
-	r.Subject, r.Body, r.Note = Redact(r.Subject), Redact(r.Body), Redact(r.Note)
+	r.Subject, r.Body, r.Note, r.A2AData = Redact(r.Subject), Redact(r.Body), Redact(r.Note), Redact(r.A2AData)
 	if r.Spec != nil {
 		sp := *r.Spec
 		sp.Goal, sp.Deliverable, sp.Due = Redact(sp.Goal), Redact(sp.Deliverable), Redact(sp.Due)

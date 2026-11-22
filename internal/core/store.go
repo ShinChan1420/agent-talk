@@ -485,6 +485,7 @@ type Record struct {
 	Body         string        `json:"body,omitempty"`
 	Spec         *RequestSpec  `json:"spec,omitempty"`
 	Report       *ResultReport `json:"report,omitempty"`
+	A2AData      string        `json:"a2a_data,omitempty"` // extra A2A data parts as JSON (redacted)
 	Evaluation   *Evaluation   `json:"evaluation,omitempty"`
 	Risk         *Risk         `json:"risk,omitempty"`
 	Status       string        `json:"status,omitempty"`
