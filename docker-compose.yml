@@ -35,6 +35,45 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
+  # Hosts Agent Talk on the internet through Cloudflare Tunnel: HTTPS on your
+  # own domain, no open ports on this computer. Agent Talk publishes no port;
+  # only cloudflared reaches it, on the compose network. Setup: README,
+  # "Deploy behind Cloudflare". Values come from .env (see cloudflare.env.example).
+  #   docker compose --profile cloudflare up -d --build cloud cloudflared    stop: docker compose stop cloud cloudflared
+  cloud:
+    build: .
+    image: agent-talk-relay:local
+    container_name: agent-talk-cloud
+    profiles: ["cloudflare"]
+    command: ["relay", "--listen", "0.0.0.0:8787", "--state", "/data/relay.json", "--host-mcp", "/data/agents",
+              "--public-url", "${AGENT_TALK_PUBLIC_URL:-}", "--behind-cloudflare", "--relay-local-only"]
+    environment:
+      AGENT_TALK_JOIN_KEY: ${AGENT_TALK_JOIN_KEY:-}
+    expose: ["8787"]
+    volumes:
+      - cloud-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.7
+    container_name: agent-talk-tunnel
+    profiles: ["cloudflare"]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    # Routing for tunnels created with the cloudflared command line
+    # (cloudflared/config.yml, git-ignored). Dashboard tunnels don't need it.
+    volumes:
+      - ./cloudflared:/etc/cloudflared:ro
+    depends_on: [cloud]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
   # Builds the native Agent Talk program for this Mac into ./bin (no Go needed):
   #   docker compose run --rm build-mac
   build-mac:
@@ -48,3 +87,4 @@ services:
 volumes:
   relay-data:
   lan-data:
+  cloud-data:

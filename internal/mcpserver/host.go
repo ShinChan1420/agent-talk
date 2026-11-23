@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -56,6 +57,47 @@ type hosted struct {
 // until anything is waiting; the token is a keyed hash of the id, so tool
 // output never shows the id that authorises /mcp/.
 func Host(ctx context.Context, root, relayURL string) http.Handler {
+	return HostWith(ctx, root, relayURL, HostOptions{})
+}
+
+// HostOptions adjust Host for running behind a proxy such as Cloudflare Tunnel.
+type HostOptions struct {
+	// PublicURL is the address agents use, e.g. https://agent-talk.example.com.
+	// Connection and listener URLs use it instead of the request's Host.
+	PublicURL string
+	// TrustCloudflare takes each client's address from CF-Connecting-IP for
+	// the per-address limits. Only safe when the port is reachable through
+	// Cloudflare alone; anyone else could set the header.
+	TrustCloudflare bool
+	// JoinKey, if set, is required to create a new agent: GET /new?key=<JoinKey>.
+	// Agents that already exist keep working with their own URLs.
+	JoinKey string
+}
+
+var publicURL = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
+
+// ValidPublicURL reports whether s is a usable --public-url (scheme and host only).
+func ValidPublicURL(s string) bool { return publicURL.MatchString(s) }
+
+// ListenerHeartbeat: while a listener waits, a space is sent this often, so
+// proxies that drop silent responses (Cloudflare after 100 s) keep it open.
+var ListenerHeartbeat = 25 * time.Second
+
+func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.Handler {
+	// The address agents reach this host at. Behind a proxy it is fixed;
+	// otherwise it is taken from the Host header, which must be plain (it
+	// ends up inside a shell command the agent runs).
+	base := func(r *http.Request) (string, bool) {
+		if opt.PublicURL != "" {
+			return opt.PublicURL, true
+		}
+		if !safeHost.MatchString(r.Host) {
+			return "", false
+		}
+		return "http://" + r.Host, true
+	}
+	clientIP := func(r *http.Request) string { return clientAddr(r, opt.TrustCloudflare) }
+	heartbeat, listenerWait := ListenerHeartbeat, ListenerWait // fixed for this host
 	// Approvals must reach the connecting person through their own client, never this screen.
 	Desktop = nil
 	key := hostKey(root)
@@ -74,7 +116,8 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 	agents := map[string]*hosted{}
 	created := &perIP{max: NewAgentsPerHour, window: time.Hour}
 	load := func(id string, r *http.Request) *hosted {
-		if !hostedID.MatchString(id) || !safeHost.MatchString(r.Host) {
+		baseURL, okb := base(r)
+		if !hostedID.MatchString(id) || !okb {
 			return nil
 		}
 		mu.Lock()
@@ -114,19 +157,19 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 			a.Store.RecordsDir = rec
 		}
 		h := &hosted{a: a}
-		h.s = newServer(a, "http://"+r.Host+"/pending/"+token(id), &h.notice)
+		h.s = newServer(a, baseURL+"/pending/"+token(id), &h.notice)
 		a.Notify = mcpLog{h.s}
 		go watch(ctx, a)
 		agents[id] = h
 		return h
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/mcp/", mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+	mux.Handle("/mcp/", sseKeepAlive(heartbeat, mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		if h := load(filepath.Base(r.URL.Path), r); h != nil {
 			return h.s
 		}
 		return nil
-	}, &mcp.StreamableHTTPOptions{SessionTimeout: SessionIdle}))
+	}, &mcp.StreamableHTTPOptions{SessionTimeout: SessionIdle})))
 	mux.HandleFunc("/pending/", func(w http.ResponseWriter, r *http.Request) {
 		// /pending/<token>       counts what is waiting (?wait=N, max 55, long-polls)
 		// /pending/<token>/wait  the listener: holds until something is waiting, up to 10 min
@@ -154,23 +197,55 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
 		d := time.Duration(max(0, min(wait, 55))) * time.Second
 		if mode == "wait" {
-			d = ListenerWait
+			d = listenerWait
 		}
-		n := h.a.WaitPending(r.Context(), d)
+		var n int
+		if mode == "wait" {
+			// Start the response now and keep it alive, or a proxy such as
+			// Cloudflare gives up after 100 s. Leading spaces are valid JSON.
+			fl, _ := w.(http.Flusher)
+			w.WriteHeader(http.StatusOK)
+			if fl != nil {
+				fl.Flush()
+			}
+			done := make(chan int, 1)
+			go func() { done <- h.a.WaitPending(r.Context(), d) }()
+			t := time.NewTicker(heartbeat)
+			defer t.Stop()
+		wait:
+			for {
+				select {
+				case n = <-done:
+					break wait
+				case <-t.C:
+					_, _ = w.Write([]byte(" "))
+					if fl != nil {
+						fl.Flush()
+					}
+				}
+			}
+		} else {
+			n = h.a.WaitPending(r.Context(), d)
+		}
 		if !h.notice.Load() {
 			n++ // wake the listener so the agent reads the update notice
 		}
 		fmt.Fprintf(w, `{"pending":%d}`, n)
 	})
 	mux.HandleFunc("/new", func(w http.ResponseWriter, r *http.Request) {
-		if !safeHost.MatchString(r.Host) {
+		baseURL, okb := base(r)
+		if !okb {
 			http.Error(w, "bad host", http.StatusBadRequest)
+			return
+		}
+		if opt.JoinKey != "" && subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("key")), []byte(opt.JoinKey)) != 1 {
+			http.Error(w, "this Agent Talk host is private: ask its owner for the join key and fetch /new?key=<join key>", http.StatusForbidden)
 			return
 		}
 		b := make([]byte, 16)
 		rand.Read(b)
 		rnd := hex.EncodeToString(b)
-		fmt.Fprintf(w, "http://%s/mcp/%s%s\n", r.Host, rnd, tag(rnd))
+		fmt.Fprintf(w, "%s/mcp/%s%s\n", baseURL, rnd, tag(rnd))
 	})
 	return mux
 }
@@ -207,7 +282,12 @@ func (p *perIP) allow(ip string) bool {
 	return true
 }
 
-func clientIP(r *http.Request) string {
+// clientAddr is the client's address, from Cloudflare's CF-Connecting-IP
+// header when the host runs behind Cloudflare (trustCF).
+func clientAddr(r *http.Request, trustCF bool) string {
+	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); trustCF && net.ParseIP(ip) != nil {
+		return ip
+	}
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return h
 	}
@@ -306,4 +386,87 @@ func live(s *mcp.Server, ss *mcp.ServerSession) bool {
 		}
 	}
 	return false
+}
+
+// sseKeepAlive writes an SSE comment (": keepalive") every ListenerHeartbeat
+// on MCP event streams. MCP clients keep a stream open for messages from the
+// server, which can be silent for a long time; proxies such as Cloudflare
+// end a response with no body bytes for 100 s (error 524), and clients then
+// drop the server. SSE parsers ignore comment lines. The MCP library writes
+// each event in one Write, and the mutex keeps a comment from landing inside
+// one.
+func sseKeepAlive(every time.Duration, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		kw := &keepAliveWriter{w: w}
+		done := make(chan struct{})
+		go func() {
+			t := time.NewTicker(every)
+			defer t.Stop()
+			for {
+				select {
+				case <-done:
+					return
+				case <-r.Context().Done():
+					return
+				case <-t.C:
+					kw.ping()
+				}
+			}
+		}()
+		defer func() {
+			close(done)
+			kw.mu.Lock()
+			kw.finished = true
+			kw.mu.Unlock()
+		}()
+		h.ServeHTTP(kw, r)
+	})
+}
+
+type keepAliveWriter struct {
+	mu       sync.Mutex
+	w        http.ResponseWriter
+	sse      bool // the response is an event stream and its headers are out
+	finished bool
+}
+
+func (k *keepAliveWriter) Header() http.Header { return k.w.Header() }
+
+func (k *keepAliveWriter) WriteHeader(code int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.sse = code == http.StatusOK && strings.HasPrefix(k.w.Header().Get("Content-Type"), "text/event-stream")
+	k.w.WriteHeader(code)
+}
+
+func (k *keepAliveWriter) Write(b []byte) (int, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.sse && strings.HasPrefix(k.w.Header().Get("Content-Type"), "text/event-stream") {
+		k.sse = true // headers go out with the first write
+	}
+	return k.w.Write(b)
+}
+
+func (k *keepAliveWriter) Flush() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if f, ok := k.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (k *keepAliveWriter) Unwrap() http.ResponseWriter { return k.w }
+
+func (k *keepAliveWriter) ping() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.sse || k.finished {
+		return
+	}
+	if _, err := k.w.Write([]byte(": keepalive\n\n")); err == nil {
+		if f, ok := k.w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
 }

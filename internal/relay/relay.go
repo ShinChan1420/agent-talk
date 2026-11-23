@@ -81,7 +81,10 @@ type Options struct {
 	// New invites per client address per hour. Keys are free to make, so the
 	// per-key limits alone do not stop one machine from filling the relay.
 	InvitesPerIPPerHour int
-	Logger              *log.Logger
+	// TrustCloudflareIP takes the client address from CF-Connecting-IP (only
+	// when the relay is reachable through Cloudflare alone).
+	TrustCloudflareIP bool
+	Logger            *log.Logger
 }
 
 // UndeliveredTTL is how long ciphertext waits for a recipient that never comes.
@@ -202,11 +205,29 @@ func (s *Server) ipOK(ip string) bool {
 	return true
 }
 
-func clientIP(r *http.Request) string {
+func (s *Server) clientIP(r *http.Request) string {
+	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); s.opt.TrustCloudflareIP && net.ParseIP(ip) != nil {
+		return ip
+	}
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return h
 	}
 	return r.RemoteAddr
+}
+
+// LocalOnly serves h only to requests from this machine (loopback), plus
+// /healthz to anyone. Use it when the relay sits behind a public tunnel that
+// should expose the hosted MCP endpoints only: hosted agents reach the relay
+// over loopback inside the same process's machine or container.
+func LocalOnly(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if ip := net.ParseIP(host); r.URL.Path != "/healthz" && (err != nil || ip == nil || !ip.IsLoopback()) {
+			http.NotFound(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // touch marks a room as in use. Kept in memory; written with the next change.
@@ -279,7 +300,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == "POST" && len(parts) == 2 && parts[0] == "v1" && parts[1] == "invites":
-		if !s.ipOK(clientIP(r)) {
+		if !s.ipOK(s.clientIP(r)) {
 			he = fail(429, "too many new invites from this address; try again later")
 			break
 		}

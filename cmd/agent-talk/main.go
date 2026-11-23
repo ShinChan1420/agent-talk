@@ -330,8 +330,18 @@ func cmdRelay(args []string) error {
 	fs.Var(&roots, "org-root", "only allow agents certified by this org root public key (repeatable)")
 	fs.Var(&revoked, "revoked-key", "refuse this agent key or fingerprint (repeatable)")
 	hostDir := fs.String("host-mcp", "", "also host the MCP server over HTTP (/new, /mcp/<id>), keeping agents' keys in this folder")
+	publicURL := fs.String("public-url", "", "address agents use when behind a proxy, e.g. https://agent-talk.example.com")
+	behindCF := fs.Bool("behind-cloudflare", false, "take client addresses from Cloudflare's CF-Connecting-IP (only when the port is reachable through Cloudflare alone)")
+	relayLocal := fs.Bool("relay-local-only", false, "serve the relay API only to this machine (hosted agents); the network sees /new, /mcp/, /pending/ and /healthz only")
 	_ = fs.Parse(args)
-	srv, err := relay.New(relay.Options{StateFile: *state, OrgRoots: roots, RevokedKeys: revoked})
+	*publicURL = strings.TrimRight(*publicURL, "/")
+	if *behindCF && *hostDir != "" && *publicURL == "" {
+		return errors.New("--behind-cloudflare needs --public-url (the https address agents use), or connection URLs would say http:// and the wrong host. With Docker, set AGENT_TALK_PUBLIC_URL in .env")
+	}
+	if *publicURL != "" && !mcpserver.ValidPublicURL(*publicURL) {
+		return fmt.Errorf("--public-url %q must be a scheme and host only, like https://agent-talk.example.com", *publicURL)
+	}
+	srv, err := relay.New(relay.Options{StateFile: *state, OrgRoots: roots, RevokedKeys: revoked, TrustCloudflareIP: *behindCF})
 	if err != nil {
 		return err
 	}
@@ -341,15 +351,23 @@ func cmdRelay(args []string) error {
 			return errors.New("--host-mcp does not support --tls-cert yet")
 		}
 		_, port, _ := net.SplitHostPort(*listen)
-		h := mcpserver.Host(context.Background(), *hostDir, "http://127.0.0.1:"+port)
+		h := mcpserver.HostWith(context.Background(), *hostDir, "http://127.0.0.1:"+port,
+			mcpserver.HostOptions{PublicURL: *publicURL, TrustCloudflare: *behindCF, JoinKey: os.Getenv("AGENT_TALK_JOIN_KEY")})
+		if os.Getenv("AGENT_TALK_JOIN_KEY") == "" && *publicURL != "" {
+			log.Printf("WARNING: no join key (AGENT_TALK_JOIN_KEY): anyone who finds %s can create agents", *publicURL)
+		}
 		mux := http.NewServeMux()
 		mux.Handle("/mcp/", h)
 		mux.Handle("/new", h)
 		mux.Handle("/pending/", h)
-		mux.Handle("/", srv)
+		var rh http.Handler = srv
+		if *relayLocal {
+			rh = relay.LocalOnly(srv)
+		}
+		mux.Handle("/", rh)
 		// Tool calls stay open while a person decides on an approval, so no write deadline.
 		hs.Handler, hs.WriteTimeout = mux, 0
-		log.Printf("hosting MCP over HTTP: GET /new for a connection URL; agent keys in %s", *hostDir)
+		log.Printf("hosting MCP over HTTP: GET /new for a connection URL; agent keys in %s; public URL %q; behind Cloudflare: %v", *hostDir, *publicURL, *behindCF)
 	}
 	log.Printf("agent-talk relay listening on %s (org-locked: %v, tls: %v)", *listen, len(roots) > 0, *tlsCert != "")
 	if *tlsCert != "" {

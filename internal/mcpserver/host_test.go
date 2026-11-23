@@ -303,3 +303,159 @@ func hostCtx(t *testing.T) context.Context {
 	t.Cleanup(cancel)
 	return ctx
 }
+
+// Behind Cloudflare: URLs use the public HTTPS address, client addresses
+// come from CF-Connecting-IP (only when trusted), and the listener's
+// response starts at once and stays alive.
+func TestHostBehindCloudflare(t *testing.T) {
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	oldHB, oldWait, oldNew := mcpserver.ListenerHeartbeat, mcpserver.ListenerWait, mcpserver.NewAgentsPerHour
+	mcpserver.ListenerHeartbeat, mcpserver.ListenerWait, mcpserver.NewAgentsPerHour = 50*time.Millisecond, 400*time.Millisecond, 1
+	defer func() {
+		mcpserver.ListenerHeartbeat, mcpserver.ListenerWait, mcpserver.NewAgentsPerHour = oldHB, oldWait, oldNew
+	}()
+	rs := httptest.NewServer(must(relay.New(relay.Options{})))
+	t.Cleanup(rs.Close)
+	root := t.TempDir()
+	const public = "https://agent-talk.example.com"
+	hs := httptest.NewServer(mcpserver.HostWith(hostCtx(t), root, rs.URL, mcpserver.HostOptions{PublicURL: public, TrustCloudflare: true}))
+	t.Cleanup(hs.Close)
+
+	get := func(path, cfIP string) (*http.Response, string) {
+		req := must(http.NewRequest("GET", hs.URL+path, nil))
+		req.Host = "evil.example$(id)" // ignored when a public URL is set
+		if cfIP != "" {
+			req.Header.Set("CF-Connecting-IP", cfIP)
+		}
+		resp := must(http.DefaultClient.Do(req))
+		defer resp.Body.Close()
+		return resp, string(must(io.ReadAll(resp.Body)))
+	}
+	_, url := get("/new", "203.0.113.1")
+	url = strings.TrimSpace(url)
+	if !strings.HasPrefix(url, public+"/mcp/") {
+		t.Fatalf("/new should use the public URL: %q", url)
+	}
+	id := url[strings.LastIndex(url, "/")+1:]
+	connect := func(cfIP string, id string) error {
+		hc := &http.Client{Transport: headerRT{"CF-Connecting-IP", cfIP}}
+		cs, err := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil).
+			Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: hs.URL + "/mcp/" + id, HTTPClient: hc}, nil)
+		if err == nil {
+			t.Cleanup(func() { cs.Close() })
+			out := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"})).Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(out, "curl -sf --max-time 10 "+public+"/pending/") || !strings.Contains(out, "Bash(curl -sf --max-time 10 "+public+"/pending/:*)") {
+				t.Fatalf("listener or allow rule not on the public URL: %s", out)
+			}
+		}
+		return err
+	}
+	if err := connect("203.0.113.1", id); err != nil {
+		t.Fatal(err)
+	}
+	// One new agent per address per hour here: a second address may still create one.
+	_, url2 := get("/new", "")
+	if err := connect("203.0.113.2", strings.TrimSpace(url2)[strings.LastIndex(strings.TrimSpace(url2), "/")+1:]); err != nil {
+		t.Fatalf("a different Cloudflare client address was refused: %v", err)
+	}
+	_, url3 := get("/new", "")
+	if connect("203.0.113.1", strings.TrimSpace(url3)[strings.LastIndex(strings.TrimSpace(url3), "/")+1:]) == nil {
+		t.Fatal("the same client address created a second agent within the hour")
+	}
+
+	// The listener: headers at once, keep-alive spaces, then the count.
+	m := hmac.New(sha256.New, must(os.ReadFile(filepath.Join(root, "host.key"))))
+	m.Write([]byte(id))
+	t0 := time.Now()
+	resp := must(http.Get(hs.URL + "/pending/" + hex.EncodeToString(m.Sum(nil))[:32] + "/wait"))
+	first := time.Since(t0)
+	body := string(must(io.ReadAll(resp.Body)))
+	resp.Body.Close()
+	if first > 200*time.Millisecond || !strings.HasPrefix(body, "  ") || !strings.HasSuffix(strings.TrimSpace(body), "}") {
+		t.Fatalf("listener response: headers after %v, body %q", first, body)
+	}
+	var count struct{ Pending int }
+	if err := json.Unmarshal([]byte(body), &count); err != nil {
+		t.Fatalf("keep-alive spaces broke the JSON: %v", err)
+	}
+}
+
+type headerRT struct{ k, v string }
+
+func (h headerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	if h.v != "" {
+		r.Header.Set(h.k, h.v)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// A private host: creating an agent needs the join key.
+func TestHostJoinKey(t *testing.T) {
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	rs := httptest.NewServer(must(relay.New(relay.Options{})))
+	t.Cleanup(rs.Close)
+	hs := httptest.NewServer(mcpserver.HostWith(hostCtx(t), t.TempDir(), rs.URL, mcpserver.HostOptions{JoinKey: "s3cret-join-key"}))
+	t.Cleanup(hs.Close)
+	for _, q := range []string{"", "?key=", "?key=wrong", "?key=s3cret-join-ke"} {
+		resp := must(http.Get(hs.URL + "/new" + q))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("/new%s: %d, want 403", q, resp.StatusCode)
+		}
+	}
+	resp := must(http.Get(hs.URL + "/new?key=s3cret-join-key"))
+	body := string(must(io.ReadAll(resp.Body)))
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(body, "/mcp/") {
+		t.Fatalf("/new with the key: %d %s", resp.StatusCode, body)
+	}
+}
+
+// MCP event streams get ": keepalive" comments, so a proxy like Cloudflare
+// never sees 100 s without bytes; MCP clients ignore them and keep working.
+func TestMCPStreamsKeepAlive(t *testing.T) {
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	old := mcpserver.ListenerHeartbeat
+	mcpserver.ListenerHeartbeat = 40 * time.Millisecond
+	defer func() { mcpserver.ListenerHeartbeat = old }()
+	rs := httptest.NewServer(must(relay.New(relay.Options{})))
+	t.Cleanup(rs.Close)
+	hs := httptest.NewServer(mcpserver.Host(hostCtx(t), t.TempDir(), rs.URL))
+	t.Cleanup(hs.Close)
+	url := strings.TrimSpace(string(must(io.ReadAll(must(http.Get(hs.URL + "/new")).Body))))
+
+	// A real client (with its server-to-client stream open) is unaffected.
+	cs := must(mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil).
+		Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: url}, nil))
+	t.Cleanup(func() { cs.Close() })
+	time.Sleep(300 * time.Millisecond)
+	if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"}); err != nil {
+		t.Fatalf("client broke with keep-alives on its stream: %v", err)
+	}
+
+	// The stream itself carries keep-alive comments while idle.
+	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"raw","version":"1"}}}`
+	req := must(http.NewRequest("POST", url, strings.NewReader(init)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp := must(http.DefaultClient.Do(req))
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	sid := resp.Header.Get("Mcp-Session-Id")
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	get := must(http.NewRequestWithContext(ctx, "GET", url, nil))
+	get.Header.Set("Accept", "text/event-stream")
+	get.Header.Set("Mcp-Session-Id", sid)
+	get.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	gresp, err := http.DefaultClient.Do(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(gresp.Body) // ends when ctx times out
+	gresp.Body.Close()
+	if n := strings.Count(string(body), ": keepalive\n\n"); n < 3 {
+		t.Fatalf("server-to-client stream: %d keep-alives in 300 ms: %q", n, body)
+	}
+}

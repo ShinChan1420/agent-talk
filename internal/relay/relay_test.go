@@ -371,3 +371,50 @@ func TestRelayA2ASendMessage(t *testing.T) {
 		}
 	}
 }
+
+// Behind Cloudflare the invite limit counts real client addresses; without
+// the option the header is ignored (anyone could set it).
+func TestRelayCloudflareClientAddress(t *testing.T) {
+	create := func(base, cfIP string) int {
+		sk := key()
+		inv := core.InviteCreate{InviteID: core.B64(core.RandomBytes(8)), JoinTokenHash: "h", HostSignPK: pub(sk),
+			Mode: "personal", MaxJoins: 1, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		return raw(t, base, "POST", "/v1/invites", js(inv), sk, func(r *http.Request) { r.Header.Set("CF-Connecting-IP", cfIP) })
+	}
+	trusted := newRelay(t, relay.Options{InvitesPerIPPerHour: 1, TrustCloudflareIP: true})
+	if create(trusted.URL, "198.51.100.1") != 200 || create(trusted.URL, "198.51.100.2") != 200 {
+		t.Fatal("different Cloudflare clients share one limit")
+	}
+	if create(trusted.URL, "198.51.100.1") != 429 {
+		t.Fatal("the same Cloudflare client was not limited")
+	}
+	untrusted := newRelay(t, relay.Options{InvitesPerIPPerHour: 1})
+	if create(untrusted.URL, "198.51.100.1") != 200 || create(untrusted.URL, "198.51.100.2") != 429 {
+		t.Fatal("a forged CF-Connecting-IP was trusted")
+	}
+}
+
+// Behind a public tunnel, the relay API answers only on loopback.
+func TestRelayLocalOnly(t *testing.T) {
+	srv, _ := relay.New(relay.Options{Logger: log.New(io.Discard, "", 0)})
+	h := relay.LocalOnly(srv)
+	do := func(remote, path string) int {
+		r := httptest.NewRequest("GET", path, nil)
+		r.RemoteAddr = remote
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := do("172.18.0.3:51234", "/v1/rooms/x/messages"); c != 404 {
+		t.Fatalf("relay API reachable from the network: %d", c)
+	}
+	if c := do("172.18.0.3:51234", "/healthz"); c != 200 {
+		t.Fatalf("health check blocked: %d", c)
+	}
+	if c := do("127.0.0.1:51234", "/v1/rooms/x/messages"); c != 401 { // reaches the relay (unsigned)
+		t.Fatalf("relay API unreachable on loopback: %d", c)
+	}
+	if c := do("[::1]:51234", "/v1/rooms/x/messages"); c != 401 {
+		t.Fatalf("relay API unreachable on IPv6 loopback: %d", c)
+	}
+}
