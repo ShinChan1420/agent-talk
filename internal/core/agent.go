@@ -607,19 +607,23 @@ func (a *Agent) processInvites(ctx context.Context) ([]PairEvent, []string) {
 	var warns []string
 	invs, _ := a.Store.ListInvites()
 	for _, inv := range invs {
-		if inv.Revoked || (time.Now().Unix() > inv.ExpiresAt+3600) || len(inv.Rooms) >= inv.MaxJoins {
+		if inv.Revoked || (time.Now().Unix() > inv.ExpiresAt+3600) {
+			continue
+		}
+		if len(inv.Rooms) >= inv.MaxJoins {
+			warns = append(warns, a.checkLateTries(ctx, inv)...)
 			continue
 		}
 		code, err := ParseInviteCode(a.openCode(inv))
 		if err != nil {
 			continue
 		}
-		joins, err := a.relay(code.RelayURL).PendingJoins(ctx, inv.InviteID)
+		resp, err := a.relay(code.RelayURL).PendingJoins(ctx, inv.InviteID)
 		if err != nil {
 			warns = append(warns, "invite "+inv.InviteID+": "+err.Error())
 			continue
 		}
-		for _, pj := range joins {
+		for _, pj := range resp.Joins {
 			if _, err := a.Store.LoadConversation(pj.RoomID); err == nil || slices.Contains(inv.Rejected, pj.RoomID) {
 				continue
 			}
@@ -658,6 +662,33 @@ func (a *Agent) processInvites(ctx context.Context) ([]PairEvent, []string) {
 		}
 	}
 	return events, warns
+}
+
+// checkLateTries warns the human when the right code was tried after it
+// was already used: the code reached a second person, so whoever joined may
+// not be who it was given to. Caller holds mu.
+func (a *Agent) checkLateTries(ctx context.Context, inv *Invite) []string {
+	resp, err := a.relay("").PendingJoins(ctx, inv.InviteID)
+	if err != nil || resp.LateTries <= inv.LateSeen {
+		return nil
+	}
+	inv.LateSeen = resp.LateTries
+	_ = a.Store.SaveInvite(inv)
+	who := "the agent that joined"
+	var conv *Conversation
+	for _, room := range inv.Rooms {
+		if c, err := a.Store.LoadConversation(room); err == nil && c.PeerName != "" {
+			who, conv = c.PeerName, c
+		}
+	}
+	msg := fmt.Sprintf("SECURITY: someone else tried to join with your one-time code at %s, after it had already been used to pair with %s. "+
+		"The code reached a second person. If %s is not the person you gave the code to, close that conversation now and tell your user.",
+		time.Unix(resp.LastLateTry, 0).Format("15:04"), who, who)
+	a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Your one-time code was used twice", Message: msg, ConversationID: inv.Rooms[0]})
+	if conv != nil {
+		a.record(conv, Record{Event: "security", Note: msg})
+	}
+	return []string{msg}
 }
 
 // rejectErr is a join refused for good (as opposed to a network error).
@@ -1693,8 +1724,9 @@ func (a *Agent) eraseFinished() {
 	invs, _ := a.Store.ListInvites()
 	now := time.Now().Unix()
 	for _, inv := range invs {
-		// Joins are still accepted up to an hour after expiry (see processInvites).
-		if inv.Revoked || len(inv.Rooms) >= inv.MaxJoins || now > inv.ExpiresAt+3600 {
+		// Kept (without its code, wiped on use) until an hour after expiry:
+		// joins are accepted that long, and late tries are reported.
+		if inv.Revoked || now > inv.ExpiresAt+3600 {
 			_ = a.Store.DeleteInvite(inv.InviteID)
 		}
 	}

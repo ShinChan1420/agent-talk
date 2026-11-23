@@ -185,3 +185,30 @@ func TestOneTimeCodeIdentifiesThePeer(t *testing.T) {
 		t.Fatalf("approval prompt should show the identity as information, not ask to confirm it:\n%s", p)
 	}
 }
+
+// Someone else used the code first; when the real contact then tries it,
+// their join fails with a clear message and the host is alerted once.
+func TestUsedCodeTriedAgainAlertsHost(t *testing.T) {
+	e := newEnv(t)
+	alice, mallory, bob := e.agent("alice"), e.agent("mallory"), e.agent("bob")
+	an := &capture{}
+	alice.Notify = an
+	inv := must(alice.CreateInvite(ctx, &yesApprover{}, core.ModePersonal, "", 0))
+	must(mallory.Join(ctx, &yesApprover{}, inv.Code, 0)) // the code leaked
+	must(alice.Check(ctx, "", 0))
+	an.take()
+	_, err := bob.Join(ctx, &yesApprover{}, inv.Code, 0) // the real contact
+	if err == nil || !strings.Contains(err.Error(), "already been used") || !strings.Contains(err.Error(), "someone else may have it") {
+		t.Fatalf("joiner not told clearly: %v", err)
+	}
+	r := must(alice.Check(ctx, "", 0))
+	if countContaining(r.Warnings, "someone else tried to join with your one-time code") != 1 || countContaining(r.Warnings, "mallory") != 1 {
+		t.Fatalf("host not warned: %v", r.Warnings)
+	}
+	if !has(an.take(), core.EvSecurity, true) {
+		t.Fatal("no urgent alert")
+	}
+	if again := must(alice.Check(ctx, "", 0)); countContaining(again.Warnings, "someone else tried") != 0 {
+		t.Fatalf("reported twice: %v", again.Warnings)
+	}
+}

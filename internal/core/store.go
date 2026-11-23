@@ -329,6 +329,8 @@ type Invite struct {
 	ExpectedPeer string `json:"expected_peer,omitempty"`
 	// Join attempts (room ids) refused for good; never retried or reported again.
 	Rejected []string `json:"rejected,omitempty"`
+	// LateSeen: late join tries already reported (see checkLateTries).
+	LateSeen int `json:"late_seen,omitempty"`
 }
 
 func (s *Store) SaveInvite(inv *Invite) error {

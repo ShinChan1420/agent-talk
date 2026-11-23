@@ -469,3 +469,41 @@ func TestRelayA2ABearerToken(t *testing.T) {
 		}
 	}
 }
+
+// The right code tried after the invite was used is counted for the host;
+// a retry by the joiner itself and a wrong code are not.
+func TestRelayCountsLateJoinTries(t *testing.T) {
+	ts := newRelay(t, relay.Options{})
+	host, joiner, _, tok := setupRoom(t, ts.URL)
+	join := func(sk ed25519.PrivateKey, token []byte, inv string) int {
+		jr := core.JoinRequest{RoomID: core.B64(core.RandomBytes(16)), JoinToken: core.B64(token), JoinerSignPK: pub(sk), Hello: "sealed"}
+		return raw(t, ts.URL, "POST", "/v1/invites/"+inv+"/join", js(jr), sk, nil)
+	}
+	// A fresh invite we know the id of.
+	invID := core.B64(core.RandomBytes(8))
+	inv := core.InviteCreate{InviteID: invID, JoinTokenHash: core.JoinTokenHash(tok), HostSignPK: pub(host), Mode: "personal", MaxJoins: 1, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	if c := raw(t, ts.URL, "POST", "/v1/invites", js(inv), host, nil); c != 200 {
+		t.Fatalf("invite: %d", c)
+	}
+	if c := join(joiner, tok, invID); c != 200 {
+		t.Fatalf("first join: %d", c)
+	}
+	if c := join(joiner, tok, invID); c != 409 {
+		t.Fatalf("joiner retry: %d", c)
+	}
+	if c := join(key(), []byte("wrong-token-0123456789-abcdefghij"), invID); c != 403 {
+		t.Fatalf("wrong code: %d", c)
+	}
+	if c := join(key(), tok, invID); c != 410 {
+		t.Fatalf("second person with the right code: %d", c)
+	}
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/invites/"+invID+"/joins", nil)
+	core.SignRequest(req, host, nil)
+	resp, _ := http.DefaultClient.Do(req)
+	var got core.JoinsResponse
+	json.NewDecoder(resp.Body).Decode(&got)
+	resp.Body.Close()
+	if got.LateTries != 1 || got.LastLateTry == 0 {
+		t.Fatalf("late tries: %+v (want exactly 1: the retry and the wrong code don't count)", got)
+	}
+}

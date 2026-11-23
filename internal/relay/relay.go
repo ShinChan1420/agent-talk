@@ -39,6 +39,10 @@ type invite struct {
 	core.InviteCreate
 	Joins   []string `json:"joins"`
 	Revoked bool     `json:"revoked"`
+	// Attempts to join with the right code after it was used: the code
+	// reached someone besides the joiner. Reported to the host.
+	LateTries   int   `json:"late_tries,omitempty"`
+	LastLateTry int64 `json:"last_late_try,omitempty"`
 }
 
 type room struct {
@@ -413,13 +417,17 @@ func (s *Server) join(caller, inviteID string, body []byte) *httpErr {
 	if inv.ExpectedJoiner != "" && inv.ExpectedJoiner != caller {
 		return fail(403, "this invite is reserved for another agent")
 	}
-	if len(inv.Joins) >= inv.MaxJoins {
-		return fail(410, "invite has already been used")
-	}
 	for _, rid := range inv.Joins {
-		if s.st.Rooms[rid].Joiner == caller {
-			return fail(409, "this agent already joined this invite")
+		if rm := s.st.Rooms[rid]; rm != nil && rm.Joiner == caller {
+			return fail(409, "this agent already joined this invite") // a retry, not a second person
 		}
+	}
+	if len(inv.Joins) >= inv.MaxJoins {
+		// The right code, after it was used: tell the host.
+		inv.LateTries++
+		inv.LastLateTry = time.Now().Unix()
+		s.persist()
+		return fail(410, "this one-time code has already been used. If you didn't use it yourself, tell the person who gave it to you: someone else may have it")
 	}
 	if he := s.checkCert(inv.Mode, in.OrgCert, caller); he != nil {
 		return he
@@ -447,7 +455,7 @@ func (s *Server) pendingJoins(caller, inviteID string) (any, *httpErr) {
 			out = append(out, core.PendingJoin{RoomID: rid, JoinerSignPK: rm.Joiner, Hello: rm.JoinHello, CreatedAt: rm.CreatedAt})
 		}
 	}
-	return map[string]any{"joins": out}, nil
+	return map[string]any{"joins": out, "late_tries": inv.LateTries, "last_late_try": inv.LastLateTry}, nil
 }
 
 func (s *Server) revoke(caller, inviteID string) *httpErr {

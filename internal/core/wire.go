@@ -283,12 +283,18 @@ func (c *RelayClient) Join(ctx context.Context, inviteID string, in *JoinRequest
 	return c.do(ctx, "POST", "/v1/invites/"+inviteID+"/join", in, nil)
 }
 
-func (c *RelayClient) PendingJoins(ctx context.Context, inviteID string) ([]PendingJoin, error) {
-	var out struct {
-		Joins []PendingJoin `json:"joins"`
-	}
+// JoinsResponse lists an invite's pending joins, and how many times the
+// right code was tried after the invite was already used.
+type JoinsResponse struct {
+	Joins       []PendingJoin `json:"joins"`
+	LateTries   int           `json:"late_tries"`
+	LastLateTry int64         `json:"last_late_try"`
+}
+
+func (c *RelayClient) PendingJoins(ctx context.Context, inviteID string) (*JoinsResponse, error) {
+	var out JoinsResponse
 	err := c.do(ctx, "GET", "/v1/invites/"+inviteID+"/joins", nil, &out)
-	return out.Joins, err
+	return &out, err
 }
 
 func (c *RelayClient) RevokeInvite(ctx context.Context, inviteID string) error {

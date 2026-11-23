@@ -50,8 +50,19 @@ func TestEraseOnCloseKeepsNothing(t *testing.T) {
 	if convs, invs := alice.List(); len(convs) != 0 || len(invs) != 0 {
 		t.Fatalf("still listed: %+v %+v", convs, invs)
 	}
+	// The used invite is kept, without its code, until an hour after it
+	// expires, so a second person trying the code is still reported.
+	invs := must(alice.Store.ListInvites())
+	if len(invs) != 1 || invs[0].CodeSealed != "" {
+		t.Fatalf("used invite: %+v", invs)
+	}
+	invs[0].ExpiresAt = time.Now().Add(-2 * time.Hour).Unix()
+	if err := alice.Store.SaveInvite(invs[0]); err != nil {
+		t.Fatal(err)
+	}
+	alice.Poll(ctx)
 	if ents, _ := os.ReadDir(filepath.Join(alice.Cfg.DataDir, "invites")); len(ents) != 0 {
-		t.Fatalf("used invite kept: %d file(s)", len(ents))
+		t.Fatalf("expired invite kept: %d file(s)", len(ents))
 	}
 	if len(alice.Contacts()) != 1 {
 		t.Fatal("the contact list should stay, to reconnect and spot impostors")
