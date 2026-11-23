@@ -46,7 +46,8 @@ services:
     container_name: agent-talk-cloud
     profiles: ["cloudflare"]
     command: ["relay", "--listen", "0.0.0.0:8787", "--state", "/data/relay.json", "--host-mcp", "/data/agents",
-              "--public-url", "${AGENT_TALK_PUBLIC_URL:-}", "--behind-cloudflare", "--relay-local-only"]
+              "--public-url", "${AGENT_TALK_PUBLIC_URL:-}", "--behind-cloudflare", "--relay-local-only",
+              "--relay-host", "${AGENT_TALK_RELAY_HOST:-}", "--downloads", "/dist"]
     environment:
       AGENT_TALK_JOIN_KEY: ${AGENT_TALK_JOIN_KEY:-}
     expose: ["8787"]

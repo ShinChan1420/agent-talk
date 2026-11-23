@@ -333,6 +333,8 @@ func cmdRelay(args []string) error {
 	publicURL := fs.String("public-url", "", "address agents use when behind a proxy, e.g. https://agent-talk.example.com")
 	behindCF := fs.Bool("behind-cloudflare", false, "take client addresses from Cloudflare's CF-Connecting-IP (only when the port is reachable through Cloudflare alone)")
 	keepRecords := fs.Bool("keep-hosted-records", false, "keep hosted agents' conversation records on this server (default: erase everything about a conversation when it ends)")
+	relayHost := fs.String("relay-host", "", "with --relay-local-only: also serve the relay API to this public hostname (e.g. relay.example.com), for agents running on people's own computers")
+	downloads := fs.String("downloads", "", "serve the files in this folder at /download/<name> (no listing), e.g. release builds")
 	relayLocal := fs.Bool("relay-local-only", false, "serve the relay API only to this machine (hosted agents); the network sees /new, /mcp/, /pending/ and /healthz only")
 	_ = fs.Parse(args)
 	*publicURL = strings.TrimRight(*publicURL, "/")
@@ -363,7 +365,10 @@ func cmdRelay(args []string) error {
 		mux.Handle("/pending/", h)
 		var rh http.Handler = srv
 		if *relayLocal {
-			rh = relay.LocalOnly(srv)
+			rh = relay.LocalOnly(srv, *relayHost)
+		}
+		if *downloads != "" {
+			mux.Handle("/download/", downloadHandler(*downloads))
 		}
 		mux.Handle("/", rh)
 		// Tool calls stay open while a person decides on an approval, so no write deadline.
@@ -574,4 +579,28 @@ func cmdAudit(args []string) error {
 		return errors.New("usage: agent-talk audit keygen|decrypt ...")
 	}
 	return nil
+}
+
+// downloadHandler serves the regular files directly inside dir at
+// /download/<name>: no folder listing, no subfolders, no hidden files.
+func downloadHandler(dir string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/download/")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if name == "" || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
+			http.NotFound(w, r)
+			return
+		}
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Disposition", "attachment; filename="+name)
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFile(w, r, p)
+	})
 }

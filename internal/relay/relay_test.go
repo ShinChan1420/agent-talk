@@ -507,3 +507,26 @@ func TestRelayCountsLateJoinTries(t *testing.T) {
 		t.Fatalf("late tries: %+v (want exactly 1: the retry and the wrong code don't count)", got)
 	}
 }
+
+// A public relay hostname may use the relay API; other hostnames may not.
+func TestRelayLocalOnlyWithPublicHost(t *testing.T) {
+	srv, _ := relay.New(relay.Options{Logger: log.New(io.Discard, "", 0)})
+	h := relay.LocalOnly(srv, "relay.example.com")
+	do := func(host string) int {
+		r := httptest.NewRequest("GET", "/v1/rooms/x/messages", nil)
+		r.RemoteAddr, r.Host = "172.18.0.3:51234", host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, host := range []string{"relay.example.com", "RELAY.example.com", "relay.example.com:443"} {
+		if c := do(host); c != 401 { // reaches the relay (unsigned)
+			t.Errorf("%s: %d, want the relay", host, c)
+		}
+	}
+	for _, host := range []string{"chat.example.com", "relay.example.com.evil.com", ""} {
+		if c := do(host); c != 404 {
+			t.Errorf("%s: %d, want 404", host, c)
+		}
+	}
+}

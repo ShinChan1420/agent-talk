@@ -223,10 +223,22 @@ func (s *Server) clientIP(r *http.Request) string {
 // /healthz to anyone. Use it when the relay sits behind a public tunnel that
 // should expose the hosted MCP endpoints only: hosted agents reach the relay
 // over loopback inside the same process's machine or container.
-func LocalOnly(h http.Handler) http.Handler {
+// allowedHosts, if given, also serve the relay API to requests addressed to
+// those hostnames (a public relay address such as relay.example.com, reached
+// through a tunnel), so agents running on people's own computers can use it.
+func LocalOnly(h http.Handler, allowedHosts ...string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if ip := net.ParseIP(host); r.URL.Path != "/healthz" && (err != nil || ip == nil || !ip.IsLoopback()) {
+		ip := net.ParseIP(host)
+		ok := r.URL.Path == "/healthz" || (err == nil && ip != nil && ip.IsLoopback())
+		reqHost := strings.ToLower(r.Host)
+		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+			reqHost = h
+		}
+		for _, a := range allowedHosts {
+			ok = ok || (a != "" && reqHost == strings.ToLower(a))
+		}
+		if !ok {
 			http.NotFound(w, r)
 			return
 		}
