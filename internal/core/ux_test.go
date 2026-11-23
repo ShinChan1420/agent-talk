@@ -99,7 +99,9 @@ func TestAgentNotFrozenWhileHumanDecides(t *testing.T) {
 // Rule: an open conversation with no messages for idle_close_minutes closes
 // for both sides; an open request keeps it alive.
 func TestIdleConversationClosesForBothSides(t *testing.T) {
-	defer core.SetIdleUnitForTest(100 * time.Millisecond)() // 3 "minutes" = 300ms
+	// 3 "minutes" = 900 ms: long enough that a slow CI runner's own work
+	// never counts as idle time.
+	defer core.SetIdleUnitForTest(300 * time.Millisecond)()
 	e := newEnv(t)
 	alice, bob := e.agent("alice"), e.agent("bob")
 	room, _ := pair(t, alice, bob, core.ModePersonal)
@@ -107,7 +109,7 @@ func TestIdleConversationClosesForBothSides(t *testing.T) {
 	// A request waiting on a person keeps the conversation open.
 	must(bob.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room, Kind: core.KindRequest, Body: "Please run rm -rf ./cache on your machine."}))
 	must(alice.Check(ctx, room, 2*time.Second))
-	time.Sleep(450 * time.Millisecond)
+	time.Sleep(1200 * time.Millisecond)
 	alice.Poll(ctx)
 	bob.Poll(ctx)
 	for _, a := range []*core.Agent{alice, bob} {
@@ -119,12 +121,14 @@ func TestIdleConversationClosesForBothSides(t *testing.T) {
 	// Without open requests, 3 idle "minutes" close it for both.
 	carol, dave := e.agent("carol"), e.agent("dave")
 	room2, _ := pair(t, carol, dave, core.ModePersonal)
-	time.Sleep(150 * time.Millisecond)
+	// A message restarts the idle clock, so setup time doesn't count.
+	must(dave.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room2, Kind: core.KindNote, Body: "hi"}))
+	must(carol.Check(ctx, room2, 2*time.Second))
 	carol.Poll(ctx)
 	if c := must(carol.Store.LoadConversation(room2)); c.Status != "active" {
 		t.Fatal("closed before the idle time")
 	}
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(1200 * time.Millisecond)
 	r := must(carol.Check(ctx, "", 0))
 	if c := must(carol.Store.LoadConversation(room2)); c.Status != "closed" || countContaining(r.Warnings, "with no messages") != 1 {
 		t.Fatalf("idle conversation not closed: %s %v", c.Status, r.Warnings)
