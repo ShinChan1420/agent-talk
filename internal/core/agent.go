@@ -1180,6 +1180,34 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 	return res, nil
 }
 
+// Padding buckets: every sealed message is padded up to the next of these
+// sizes (then to a multiple of the largest), so the relay learns only
+// roughly how big a message is.
+var padBuckets = []int{256, 1024, 4096, 16384, 65536}
+
+// padPlaintext appends spaces up to the next bucket. The plaintext is JSON,
+// and every reader ignores trailing whitespace, so older receivers read it
+// unchanged.
+func padPlaintext(plain []byte) []byte {
+	target := 0
+	for _, b := range padBuckets {
+		if len(plain) <= b {
+			target = b
+			break
+		}
+	}
+	if target == 0 {
+		top := padBuckets[len(padBuckets)-1]
+		target = (len(plain) + top - 1) / top * top
+	}
+	out := make([]byte, target)
+	copy(out, plain)
+	for i := len(plain); i < target; i++ {
+		out[i] = ' '
+	}
+	return out
+}
+
 // reloadForSend re-reads the conversation after the lock was released for a
 // human decision: it may have been closed, or the request answered, meanwhile.
 // Caller holds mu.
@@ -1211,7 +1239,7 @@ func (a *Agent) sealAndPost(ctx context.Context, c *Conversation, plain []byte) 
 		return 0, "", nil, err
 	}
 	me := B64(a.ID.SignPK)
-	nonce, ct, err := Seal(mk, plain, MessageAAD(c.RoomID, me, seq))
+	nonce, ct, err := Seal(mk, padPlaintext(plain), MessageAAD(c.RoomID, me, seq))
 	Wipe(mk)
 	if err != nil {
 		return 0, "", nil, err

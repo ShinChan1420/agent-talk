@@ -52,6 +52,7 @@ message key    = HMAC-SHA256(chain key, 0x01)
 next chain key = HMAC-SHA256(chain key, 0x02)      (the old chain key is erased)
 ```
 
+- **Padding:** before encryption, the plaintext (JSON) is padded with trailing spaces to the next of 256, 1024, 4096, 16384 or 65536 bytes, then to a multiple of 65536. JSON readers ignore trailing whitespace, so the server only learns a rough size.
 - **Encryption:**
   ```
   nonce      = 12 random bytes

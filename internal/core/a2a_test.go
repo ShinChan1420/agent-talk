@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -155,5 +156,58 @@ func TestA2AMessagesAreReadStrictly(t *testing.T) {
 				t.Fatalf("bad A2A message accepted: closed=%v %+v", closed, res.Messages)
 			}
 		})
+	}
+}
+
+// Every sealed message the relay stores is one of a few fixed sizes, so it
+// can't tell message lengths apart; the content arrives unchanged, in both
+// the A2A and the older format.
+func TestMessagesArePaddedToBuckets(t *testing.T) {
+	for _, a2aWire := range []bool{true, false} {
+		e := newEnv(t)
+		alice, bob := e.agent("alice"), e.agent("bob")
+		room, _ := pair(t, alice, bob, core.ModePersonal)
+		if !a2aWire {
+			for _, a := range []*core.Agent{alice, bob} {
+				c := must(a.Store.LoadConversation(room))
+				c.A2AWire = false
+				a.Store.SaveConversation(c)
+			}
+		}
+		allowed := map[int]bool{256 + 16: true, 1024 + 16: true, 4096 + 16: true, 16384 + 16: true, 65536 + 16: true}
+		var sizes []int
+		e.hook.set(func(r *http.Request, status int, body []byte) []byte {
+			if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/messages") {
+				var mr core.MessagesResponse
+				json.Unmarshal(body, &mr)
+				for _, m := range mr.Messages {
+					ct, _ := core.UnB64(m.CT)
+					sizes = append(sizes, len(ct))
+				}
+			}
+			return body
+		})
+		bodies := []string{"x", strings.Repeat("a", 180), strings.Repeat("b", 900), strings.Repeat("c", 5000)}
+		for _, b := range bodies {
+			must(alice.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: b}))
+		}
+		got := must(bob.Check(ctx, room, 2*time.Second))
+		e.hook.set(nil)
+		if len(got.Messages) != len(bodies) {
+			t.Fatalf("a2a=%v: %d of %d messages arrived", a2aWire, len(got.Messages), len(bodies))
+		}
+		for i, m := range got.Messages {
+			if m.Body != bodies[i] {
+				t.Fatalf("a2a=%v: message %d changed (len %d, want %d)", a2aWire, i, len(m.Body), len(bodies[i]))
+			}
+		}
+		for _, n := range sizes {
+			if !allowed[n] {
+				t.Fatalf("a2a=%v: ciphertext of %d bytes is not a padding bucket (sizes seen: %v)", a2aWire, n, sizes)
+			}
+		}
+		if len(sizes) == 0 {
+			t.Fatal("saw no messages at the relay")
+		}
 	}
 }
