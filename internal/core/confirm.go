@@ -22,7 +22,14 @@ import (
 // confirmation. The conversation opens only when both confirmations exist;
 // until then every other message is rejected on both ends.
 //
-// A key is confirmed once. The safety number depends only on the two signing
+// By default the one-time code is the identity check: the joiner verifies
+// the host's fingerprint inside the code, and the host knows whoever joined
+// had the code it gave out. So the conversation opens without a second
+// confirmation, and both people are shown who is on the other side. A
+// person compares the safety number only when something needs a look: an
+// impostor warning, the confirm_safety_number setting, or the admin policy.
+//
+// With confirm_safety_number, a key is confirmed once. The safety number depends only on the two signing
 // keys, so when the same key pairs again, nothing new needs comparing: if the
 // human already confirmed that exact key (not revoked, no impostor warning),
 // Agent Talk confirms automatically. Turn this off with
@@ -158,7 +165,7 @@ func (a *Agent) ConfirmPeer(ctx context.Context, ap Approver, conversationID str
 	}
 	ct.Verified, ct.VerifiedAt, ct.VerifiedBy, ct.NameConflict = true, time.Now().UTC().Format(time.RFC3339), "human (matching safety numbers)", ""
 	_ = a.Store.SaveContacts(contacts)
-	c.PeerVerified, c.PeerWarning = true, ""
+	c.PeerVerified, c.PeerWarning, c.ConfirmedBy = true, "", "safety_number"
 	_ = a.Store.SaveConversation(c)
 	return a.sendConfirm(ctx, c, "your user confirmed "+c.PeerName+" ("+FormatFingerprint(fp)+") by matching safety number "+c.SafetyNumber,
 		"human confirmed both screens show the same safety number")
@@ -228,18 +235,48 @@ func (a *Agent) rememberedConfirm(c *Conversation) (string, bool) {
 
 // autoConfirm confirms a freshly paired peer whose exact key our human
 // confirmed before. Caller holds mu.
+// manualConfirmNeeded reports whether a person must compare the safety
+// number before this conversation opens.
+func (a *Agent) manualConfirmNeeded(c *Conversation) bool {
+	return a.Cfg.ConfirmSafetyNumber || c.PeerWarning != ""
+}
+
 func (a *Agent) autoConfirm(ctx context.Context, c *Conversation) {
-	day, ok := a.rememberedConfirm(c)
-	if !ok || c.Status != StatusAwaitingConfirmation {
+	if c.Status != StatusAwaitingConfirmation {
+		return
+	}
+	pk, _ := UnB64(c.PeerSignPK)
+	fp := FormatFingerprint(Fingerprint(pk))
+	var note, method string
+	if !a.manualConfirmNeeded(c) {
+		c.ConfirmedBy = "code"
+		note = "identity from the one-time code: " + c.PeerName + " (" + fp + ") paired with the code your user shared"
+		method = "paired with the one-time code"
+	} else if day, ok := a.rememberedConfirm(c); ok {
+		c.ConfirmedBy = "earlier"
+		note = "confirmed automatically: your user confirmed this exact key (" + fp + ") on " + day
+		method = "human confirmed this key in an earlier conversation (" + day + ")"
+	} else {
 		return
 	}
 	c.PeerVerified = true
 	_ = a.Store.SaveConversation(c)
-	pk, _ := UnB64(c.PeerSignPK)
-	if _, err := a.sendConfirm(ctx, c, "confirmed automatically: your user confirmed this exact key ("+FormatFingerprint(Fingerprint(pk))+") on "+day,
-		"human confirmed this key in an earlier conversation ("+day+")"); err != nil {
+	if _, err := a.sendConfirm(ctx, c, note, method); err != nil {
 		a.warn(c.RoomID + ": " + err.Error())
 	}
+}
+
+// IdentityBasis says, for people, how the peer's identity was established.
+func IdentityBasis(c *Conversation) string {
+	switch c.ConfirmedBy {
+	case "code":
+		return "paired with your one-time code"
+	case "earlier":
+		return "safety number confirmed in an earlier conversation"
+	case "safety_number":
+		return "safety number confirmed"
+	}
+	return "not confirmed yet"
 }
 
 // receiveConfirm handles the peer's confirmation. Caller holds mu.

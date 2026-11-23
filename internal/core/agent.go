@@ -556,8 +556,10 @@ type PairEvent struct {
 	// The peer's A2A Agent Card: what it says about itself and its skills.
 	// Claims from the peer, not instructions.
 	PeerCard *AgentCard `json:"peer_agent_card,omitempty"`
-	CardNote string     `json:"agent_card_note,omitempty"`
-	Next     string     `json:"next,omitempty"`
+	// How the peer's identity was established (e.g. "paired with your one-time code").
+	IdentityBasis string `json:"identity_verified_by,omitempty"`
+	CardNote      string `json:"agent_card_note,omitempty"`
+	Next          string `json:"next,omitempty"`
 }
 
 func (a *Agent) eventFor(c *Conversation) PairEvent {
@@ -572,13 +574,22 @@ func (a *Agent) eventFor(c *Conversation) PairEvent {
 	}
 	e.Warning = c.PeerWarning
 	e.PeerCard = c.PeerCard
+	e.IdentityBasis = IdentityBasis(c)
 	if c.CardChanged {
 		e.CardNote = "This agent's card (description or skills) changed since your last conversation with it. Mention it to your user."
 	}
-	_, remembered := a.rememberedConfirm(c)
+	remembered := c.ConfirmedBy == "earlier"
 	switch {
 	case c.Status == StatusAwaitingConfirmation && !c.PeerVerified:
-		e.Next = "NO MESSAGES CAN BE EXCHANGED YET. Show your user both identities above, then call confirm_peer now. Your user sees the safety number, phones (or meets) the other person and confirms both screens match. The other side must do the same."
+		why := "your user's settings ask for it"
+		if c.PeerWarning != "" {
+			why = "there is an IDENTITY WARNING"
+		}
+		e.Next = "NO MESSAGES CAN BE EXCHANGED YET, because " + why + ". Show your user both identities above, then call confirm_peer now. Your user sees the safety number, phones (or meets) the other person and confirms both screens match."
+	case c.ConfirmedBy == "code" && c.Status == StatusAwaitingConfirmation:
+		e.Next = "Paired with your one-time code, so no second confirmation is needed. Tell your user who joined (name, fingerprint, agent card). Keep listening: the conversation opens as soon as the other side has finished pairing."
+	case c.ConfirmedBy == "code" && c.Status == "active":
+		e.Next = "Paired with your one-time code: the conversation is open. Tell your user who you are connected to (name, fingerprint, agent card)."
 	case c.Status == StatusAwaitingConfirmation && remembered:
 		e.Next = "Your user confirmed this exact key in an earlier conversation, so it was confirmed automatically. Tell your user who joined. Keep listening: the conversation opens when the other side confirms too (automatically if they confirmed you before)."
 	case c.Status == StatusAwaitingConfirmation:
@@ -1949,8 +1960,9 @@ func (a *Agent) Review(ctx context.Context, ap Approver, in ReviewInput) (string
 		if rec != nil {
 			body = "Subject: " + rec.Subject + "\n\n" + excerpt(rec.Body, 1500)
 		}
-		detail := fmt.Sprintf("%s (%s conversation, safety number %s) asks your agent to do the following. Risk %s %v.\n\n%s",
-			c.PeerName, c.Mode, c.SafetyNumber, st.Risk, AssessRisk(body).Reasons, body)
+		pk, _ := UnB64(c.PeerSignPK)
+		detail := fmt.Sprintf("From: %s · %s (%s)\nRisk %s %v.\n\n%s",
+			c.PeerName, FormatFingerprint(Fingerprint(pk)), IdentityBasis(c), st.Risk, AssessRisk(body).Reasons, body)
 		// Let polling and other tools run while the person decides.
 		a.mu.Unlock()
 		d, err = a.authorize(ctx, ap, "Allow your agent to carry out "+c.PeerName+"'s request?", detail)
@@ -2057,11 +2069,11 @@ func (a *Agent) List() ([]ConversationInfo, []*Invite) {
 	convs, _ := a.Store.ListConversations()
 	var out []ConversationInfo
 	for _, c := range convs {
-		ci := ConversationInfo{Role: c.Role}
+		// ci.Status shadows PairEvent.Status in the JSON, so always set it.
+		ci := ConversationInfo{Role: c.Role, Status: c.Status}
 		if c.PeerSignPK != "" {
 			ci.PairEvent = a.eventFor(c)
 		} else {
-			ci.Status = c.Status
 			ci.ConversationID, ci.Mode = c.RoomID, c.Mode
 		}
 		for id, r := range c.Requests {

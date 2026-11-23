@@ -187,15 +187,14 @@ func TestRealProcesses(t *testing.T) {
 		t.Fatalf("identity cards missing: %+v", conv)
 	}
 
-	// 3. Both humans "phone" each other and confirm the safety numbers match.
-	alice.human.sn, bob.human.sn = sn, sn
-	if out, isErr := bob.call("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "hi"}); !isErr {
-		t.Fatalf("sent before confirmation: %s", out)
-	}
-	alice.must("confirm_peer", map[string]any{"conversation_id": room})
-	bob.must("confirm_peer", map[string]any{"conversation_id": room})
+	// 3. The one-time code identified both sides: the conversation is open
+	// without a second confirmation, and both were told who is on the other side.
 	alice.must("check_messages", map[string]any{"conversation_id": room})
 	bob.must("check_messages", map[string]any{"conversation_id": room})
+	listed = alice.must("list_conversations", map[string]any{})
+	if !strings.Contains(listed, `"identity_verified_by": "paired with your one-time code"`) || !strings.Contains(listed, `"status": "active"`) {
+		t.Fatalf("not open after pairing with the code: %s", listed)
+	}
 
 	// 4. A request with acceptance criteria, approved by the human, answered with a report.
 	var req struct {

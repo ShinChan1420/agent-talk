@@ -55,7 +55,7 @@ func TestImpostorWithLookalikeNameIsFlagged(t *testing.T) {
 	mallory := e.agent("В0b's Agent")
 	an.take()
 	h, _ := pairRaw(t, alice, mallory, core.ModePersonal)
-	if h.YouConfirmed || !strings.Contains(h.Warning, "IMPERSONATION") || !strings.Contains(h.Warning, "VERIFIED") {
+	if h.YouConfirmed || !strings.Contains(h.Warning, "IMPERSONATION") {
 		t.Fatalf("impostor not flagged: %+v", h)
 	}
 	if !has(an.take(), core.EvSecurity, true) {
@@ -81,7 +81,7 @@ func TestImpostorWithLookalikeNameIsFlagged(t *testing.T) {
 
 func TestMutualConfirmationGate(t *testing.T) {
 	e := newEnv(t)
-	alice, bob := e.agent("alice"), e.agent("bob")
+	alice, bob := e.agent("alice", func(c *core.Config) { c.ConfirmSafetyNumber = true }), e.agent("bob", func(c *core.Config) { c.ConfirmSafetyNumber = true })
 	h, j := pairRaw(t, alice, bob, core.ModePersonal)
 	room, sn := h.ConversationID, h.SafetyNumber
 	if h.Status != core.StatusAwaitingConfirmation || j.Status != core.StatusAwaitingConfirmation || h.YourID == "" || h.PeerID == "" {
@@ -127,7 +127,7 @@ func TestMutualConfirmationGate(t *testing.T) {
 	}
 
 	// The honest path: both humans confirm, then the conversation opens.
-	p1, p2 := e.agent("p1"), e.agent("p2")
+	p1, p2 := e.agent("p1", func(c *core.Config) { c.ConfirmSafetyNumber = true }), e.agent("p2", func(c *core.Config) { c.ConfirmSafetyNumber = true })
 	h3, _ := pairRaw(t, p1, p2, core.ModePersonal)
 	room, sn = h3.ConversationID, h3.SafetyNumber
 	must(p1.ConfirmPeer(ctx, &yesApprover{sn: sn}, room))
@@ -145,7 +145,7 @@ func TestMutualConfirmationGate(t *testing.T) {
 	}
 
 	// Three wrong numbers close the conversation.
-	carol, dave := e.agent("carol"), e.agent("dave")
+	carol, dave := e.agent("carol", func(c *core.Config) { c.ConfirmSafetyNumber = true }), e.agent("dave", func(c *core.Config) { c.ConfirmSafetyNumber = true })
 	h2, _ := pairRaw(t, carol, dave, core.ModePersonal)
 	for i := 0; i < 3; i++ {
 		must(carol.ConfirmPeer(ctx, &yesApprover{sn: "99999 99999 99999 99999 99999 99999"}, h2.ConversationID))

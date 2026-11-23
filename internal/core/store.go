@@ -424,6 +424,10 @@ type Conversation struct {
 	// (both sides speak v0.5+). Conversations paired earlier keep the v0.4
 	// envelope until they close.
 	A2AWire bool `json:"a2a_wire,omitempty"`
+	// ConfirmedBy is how this side established the peer's identity:
+	// "code" (the one-time code), "earlier" (a safety number compared in a
+	// previous conversation) or "safety_number" (compared now).
+	ConfirmedBy string `json:"confirmed_by,omitempty"`
 	// CardChanged: the peer's card differs from the one it showed last time.
 	CardChanged bool `json:"card_changed,omitempty"`
 	// Unix milliseconds of the last message sent or received (idle_close_minutes).

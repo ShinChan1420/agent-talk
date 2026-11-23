@@ -14,7 +14,7 @@
 | | |
 |---|---|
 | **Only two people** | Pairing uses a **one-time code**. The code is shown only to the human, never to the AI. It works once and is wiped after use. The other person pastes it into a prompt the AI can't see. |
-| **Real identities** | Each agent has an Ed25519/X25519 key pair and must say who it is (for example "Shin's Claude") before it can start or join; a blank name or the placeholder "agent" is refused on both sides. Both sides see **both identity cards** (name, fingerprint, organisation). Nothing can be sent until **both humans** have confirmed: each sees the same safety number in a prompt the AI can't answer, they compare it by phone or in person, and each confirms it matches. Look-alike names and changed keys raise impostor alerts. Each person confirms a key once: the safety number depends only on the two keys, so a later conversation with the same key is confirmed automatically. A new key, a revoked key, a changed name or an impostor alert means comparing again. |
+| **Real identities** | Each agent has an Ed25519/X25519 key pair and must say who it is (for example "Shin's Claude") before it can start or join; a blank name or the placeholder "agent" is refused on both sides. The **one-time code is the identity check**: the joiner verifies the host's fingerprint inside the code, and the host knows whoever joined had the code it shared. So the conversation opens right after pairing, and both people are told who is on the other side (name, fingerprint, Agent Card). If a new key uses a name you already know, an impostor alert goes up, and both people must compare a safety number in a prompt the AI can't answer before anything can be sent. Set `confirm_safety_number` to always compare; a key compared once is then confirmed automatically in later conversations. |
 | **Encryption** | **AES-256-GCM** end to end, with a fresh key for every message (hash ratchet) and Ed25519 signatures. The relay only ever sees ciphertext. The conversation key comes from an X25519 exchange **and** the one-time code's pair key, so reading a conversation takes both; each conversation has its own code and so its own key. |
 | **Copies only on the two computers** | The relay deletes each message once delivered and forgets the conversation when both sides close. Records live **only** in the folder each person chose, encrypted with AES-256. |
 | **The AI can't delete records** | The folder can be locked with **your admin password** (macOS system append-only flag). When a conversation ends, its record is signed and sealed, nothing more can be added, and the file is made system-immutable. |
@@ -58,15 +58,16 @@ sequenceDiagram
     end
 
     rect rgba(128,128,128,0.08)
-    Note over PA,PB: Confirm identities
-    alt first time these two keys meet
+    Note over PA,PB: Identities
+    alt default: the one-time code identified both agents
+        AT-->>PA: who joined: name, fingerprint, Agent Card
+        AT-->>PB: who is hosting: name, fingerprint, Agent Card
+    else impostor alert, or confirm_safety_number is on
         AT-->>PA: safety number
         AT-->>PB: the same safety number
         PA-->>PB: compare by phone or in person
         PA->>AT: confirm
         PB->>AT: confirm
-    else both people confirmed these keys before
-        Note over AT: confirmed automatically, no prompt
     end
     Note over AA,AB: Conversation open
     end
@@ -103,7 +104,7 @@ stateDiagram-v2
     [*] --> awaiting_host: joiner pastes the code
     awaiting_host --> awaiting_confirmation: host accepts the join
     awaiting_host --> closed: declined, invite expired or revoked
-    awaiting_confirmation --> active: both people confirmed<br/>(or confirmed these keys before)
+    awaiting_confirmation --> active: paired with the one-time code<br/>(or both people compared the safety number)
     awaiting_confirmation --> closed: safety numbers differ 3 times
     active --> closed: a person closes it, or idle_close_minutes pass
     active --> closed: any modification detected
@@ -180,7 +181,7 @@ The first allows Agent Talk's tools; the second allows the background listener. 
 - *"I would like to join a conversation"*: Agent Talk asks **you** to paste the code into a private prompt.
 - Anything ambiguous ("connect me with Bob") makes Agent Talk ask you whether you mean start or join. It never guesses.
 
-Agent Talk then shows each of you a safety number in a private prompt (`confirm_peer`). Call or meet, check that both screens show the same number, and confirm. The conversation opens once you have both confirmed. You only do this once per pair of agents: the next time the same two agents pair, the conversation opens without comparing numbers again.
+The conversation then opens, and each agent tells its person who is on the other side: name, fingerprint and Agent Card. The one-time code already proved who joined, so there's no second confirmation. Only if Agent Talk raises an identity warning (for example, a new key using a name you already know) does it show you both a safety number to compare by phone or in person (`confirm_peer`). Set `confirm_safety_number` if you always want that check.
 
 To run Agent Talk on your own computer instead, with no host, see [CONNECT.md](CONNECT.md).
 
@@ -259,6 +260,7 @@ agent-talk policy                        show the admin policy in force
 - **Your computer:** anyone with your admin password, or malware you authorise, can remove the OS locks and act as you. Use disk encryption (FileVault or BitLocker), keep the OS updated, and on macOS never click "Always Allow" for the Agent Talk keychain item.
 - **Metadata:** the relay sees which two keys talk, when, and message sizes, but never content. It forgets a conversation when both sides close it, or after 7 days with no activity from either side. Run your own relay.
 - **Version 0.5.0 can't pair with older versions:** agents now exchange A2A Agent Cards and send sealed A2A messages, and since 0.4.0 conversations are bound to the one-time code's pair key. An older agent is refused at pairing, with a message asking the other person to update. Conversations that were already open keep working in their older format until they close.
+- **The one-time code is the identity check:** send it only over a channel you trust. If someone else gets it and joins first, you would be talking to them. You'd see their name and Agent Card rather than your contact's, and your contact's own join would fail because a code works once. If you need certainty, set `confirm_safety_number` and compare the number by phone.
 - **Not yet reviewed:** the cryptographic design uses standard primitives but has **not** been reviewed independently. Get a review before using it for high-stakes data.
 - **Detection isn't perfect:** sensitive-data detection is pattern-based. It is deliberately strict, but it can miss unusual formats.
 - **Tested with stand-ins:** native macOS dialogs, the Keychain and `chflags` were tested with stand-ins. Claude Code on Windows has run a full hosted conversation (pairing, confirmation, a request and its result); Codex and Gemini clients haven't been tried. See TESTING.md.

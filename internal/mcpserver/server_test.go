@@ -180,6 +180,8 @@ func TestMCPFlow(t *testing.T) {
 
 	host := newClient(t, ts.URL, "host-agent", true)      // client WITH prompts
 	joiner := newClient(t, ts.URL, "joiner-agent", false) // client WITHOUT prompts
+	// This flow tests the manual safety-number check (confirm_safety_number).
+	host.agent.Cfg.ConfirmSafetyNumber, joiner.agent.Cfg.ConfirmSafetyNumber = true, true
 
 	tools, err := host.cs.ListTools(context.Background(), nil)
 	if err != nil || len(tools.Tools) != 16 {

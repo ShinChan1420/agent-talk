@@ -1,11 +1,13 @@
 package core_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ShinChan1420/agent-talk/internal/core"
 )
@@ -27,11 +29,11 @@ func status(t *testing.T, a *core.Agent, room string) *core.Conversation {
 	return must(a.Store.LoadConversation(room))
 }
 
-// Both people confirmed each other's key once: the next conversation opens
+// With confirm_safety_number on, both people confirmed each other's key once: the next conversation opens
 // with no safety-number prompt on either side.
 func TestConfirmedKeyOpensNextConversationDirectly(t *testing.T) {
 	e := newEnv(t)
-	alice, bob := e.agent("alice"), e.agent("bob")
+	alice, bob := e.agent("alice", func(c *core.Config) { c.ConfirmSafetyNumber = true }), e.agent("bob", func(c *core.Config) { c.ConfirmSafetyNumber = true })
 	first, _ := pair(t, alice, bob, core.ModePersonal)
 	noErr(t, alice.Close(ctx, first))
 	must(bob.Check(ctx, first, 0))
@@ -57,8 +59,8 @@ func TestConfirmedKeyOpensNextConversationDirectly(t *testing.T) {
 // Only one side remembers: that side confirms by itself, the other is asked.
 func TestOnlyTheSideThatConfirmedBeforeSkipsThePrompt(t *testing.T) {
 	e := newEnv(t)
-	alice := e.agent("alice")
-	carol := e.agent("carol", func(c *core.Config) { c.RememberConfirmed = false })
+	alice := e.agent("alice", func(c *core.Config) { c.ConfirmSafetyNumber = true })
+	carol := e.agent("carol", func(c *core.Config) { c.RememberConfirmed, c.ConfirmSafetyNumber = false, true })
 	first, _ := pair(t, alice, carol, core.ModePersonal)
 	noErr(t, alice.Close(ctx, first))
 	must(carol.Check(ctx, first, 0))
@@ -83,7 +85,7 @@ func TestOnlyTheSideThatConfirmedBeforeSkipsThePrompt(t *testing.T) {
 // A known key under a new name is not confirmed automatically.
 func TestRenamedPeerMustBeConfirmedAgain(t *testing.T) {
 	e := newEnv(t)
-	alice, bob := e.agent("alice"), e.agent("bob")
+	alice, bob := e.agent("alice", func(c *core.Config) { c.ConfirmSafetyNumber = true }), e.agent("bob", func(c *core.Config) { c.ConfirmSafetyNumber = true })
 	first, _ := pair(t, alice, bob, core.ModePersonal)
 	noErr(t, alice.Close(ctx, first))
 	must(bob.Check(ctx, first, 0))
@@ -110,7 +112,7 @@ func (f *failMessagePost) RoundTrip(r *http.Request) (*http.Response, error) {
 // still opens (before, it was stuck: confirm_peer only said "already confirmed").
 func TestConfirmationRetriedAfterNetworkError(t *testing.T) {
 	e := newEnv(t)
-	alice, bob := e.agent("alice"), e.agent("bob")
+	alice, bob := e.agent("alice", func(c *core.Config) { c.ConfirmSafetyNumber = true }), e.agent("bob", func(c *core.Config) { c.ConfirmSafetyNumber = true })
 	room := pairOnly(t, alice, bob)
 	sn := status(t, alice, room).SafetyNumber
 
@@ -135,5 +137,51 @@ func noErr(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// promptRecorder answers yes and remembers what each approval prompt said.
+type promptRecorder struct {
+	yesApprover
+	details []string
+}
+
+func (p *promptRecorder) Ask(ctx context.Context, title, detail string) (bool, string, error) {
+	p.details = append(p.details, title+"\n"+detail)
+	return true, "ok", nil
+}
+
+// By default the one-time code is the identity check: the conversation opens
+// right after pairing with no confirmation prompt, people are told who is on
+// the other side, and later approvals show the identity as information only.
+func TestOneTimeCodeIdentifiesThePeer(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := e.agent("alice"), e.agent("王小明")
+	inv := must(alice.CreateInvite(ctx, &yesApprover{}, core.ModePersonal, "", 0))
+	jc := must(bob.Join(ctx, &yesApprover{}, inv.Code, 0))
+	ev := must(alice.Check(ctx, "", 0)).NewConversations[0]
+	if ev.Warning != "" || ev.IdentityBasis != "paired with your one-time code" || !strings.Contains(ev.Next, "no second confirmation") {
+		t.Fatalf("host: %+v", ev)
+	}
+	must(bob.Check(ctx, jc.RoomID, 0))
+	must(alice.Check(ctx, jc.RoomID, 0))
+	room := jc.RoomID
+	for _, a := range []*core.Agent{alice, bob} {
+		if c := status(t, a, room); c.Status != "active" || c.ConfirmedBy != "code" {
+			t.Fatalf("%s: not open after pairing: %s by %q", a.ID.Name, c.Status, c.ConfirmedBy)
+		}
+	}
+	// A request that needs approval: the prompt says who it is from, as information.
+	req := must(bob.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room, Kind: core.KindRequest, Body: "Please deploy the staging build."}))
+	must(alice.Check(ctx, room, 2*time.Second))
+	ap := &promptRecorder{}
+	must(alice.Review(ctx, ap, core.ReviewInput{ConversationID: room, MessageID: req.MessageID, Decision: "approve"}))
+	if len(ap.details) != 1 {
+		t.Fatalf("%d prompts for one approval", len(ap.details))
+	}
+	p := ap.details[0]
+	sn := status(t, alice, room).SafetyNumber
+	if !strings.Contains(p, "From: 王小明 · ") || !strings.Contains(p, "(paired with your one-time code)") || strings.Contains(p, sn) || strings.Contains(p, "safety number") {
+		t.Fatalf("approval prompt should show the identity as information, not ask to confirm it:\n%s", p)
 	}
 }

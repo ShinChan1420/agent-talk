@@ -23,8 +23,8 @@ const instructions = `Agent Talk is a secure bridge between TWO PEOPLE, each wor
 WORKFLOW (in this order)
 1. setup_storage: once (establish_conversation also does it if needed). Your USER picks where records are kept.
 2. establish_conversation: when your user says something like "I would like to start a conversation" or "I would like to join a conversation", pass their words VERBATIM plus your_name, about and skills (your private A2A Agent Card). Agent Talk decides start vs join and asks your user if unclear; never guess. The ONE-TIME code is shown to, and typed by, the humans only: never ask for it, repeat it or send it anywhere. (create_invite / join_conversation do the same steps individually.)
-3. Listen with check_messages (see LISTENING). When the peer joins, show your user BOTH identity cards and follow "next" (usually: call confirm_peer).
-4. confirm_peer: your USER sees the safety number, phones or meets the other person, and confirms both screens show the same number. Nothing is sent until both sides confirm. A key confirmed once is confirmed automatically later.
+3. Listen with check_messages (see LISTENING). When the peer joins, tell your user who it is (name, fingerprint, agent card) and follow "next".
+4. The one-time code identifies the peer, so the conversation opens by itself. Call confirm_peer only when "next" asks (an identity warning, or your user's settings): your USER compares the safety number with the other person.
 5. send_message / check_messages / review_request: work together.
 6. close_conversation: when finished (your user is asked). The record is then sealed for good.
 If a conversation is already open here, starting another asks your user first.
@@ -427,7 +427,7 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 				"identity_storage":   c.Identity.Storage, "admin_policy_active": c.Policy != nil,
 				"records_folder": a.Store.RecordsDir,
 				"built_in_rules": []string{
-					"both humans must confirm identities (matching safety numbers) before any message",
+					"the peer's identity comes from the one-time code your user shared; a safety-number check is required on identity warnings or by setting",
 					"only the human approves: client prompt or desktop dialog, never the agent",
 					"personal/sensitive information blocked; sharing needs 3 red warnings + typed acceptance sentence; never stored in transcripts",
 					"private keys can never be sent",
@@ -834,7 +834,7 @@ func watch(ctx context.Context, a *core.Agent) {
 const updateNotice = "AGENT TALK WAS UPDATED (v" + Version + "). Tell your user, then follow it: " +
 	"1) Agents now talk A2A: messages are end-to-end encrypted A2A Messages, and each agent shares an A2A Agent Card (about, skills) with the agents it pairs with. Pass about and skills when you start or join. Peers on older versions must update to pair. " +
 	"2) A conversation with no message for idle_close_minutes (see whoami; default 3) and no open request now closes for both sides. " +
-	"A key your user confirmed once is now confirmed automatically when the same agent pairs again; follow \"next\" after a join. " +
+	"The one-time code now identifies the other agent: the conversation opens right after pairing, with no safety-number prompt unless there is an identity warning. Tell your user who joined and follow \"next\". " +
 	"your_name is now required when starting or joining: say who you are, e.g. \"Shin's Claude\". " +
 	"3) So the listener runs without permission prompts, show your user client_setup from whoami: they allow those rules once in their client (this stops, for example, Claude Code's auto mode blocking confirm_peer); you cannot do that for them."
 

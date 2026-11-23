@@ -158,11 +158,8 @@ func (a *Agent) pinPeer(c *Conversation) {
 	if ct.NameConflict != "" {
 		warn = append(warn, "POSSIBLE IMPERSONATION: "+ct.NameConflict+". Do not trust this peer until your user verifies the safety number.")
 	}
-	// Non-ASCII names are flagged, unless the human already confirmed this
-	// exact key under this exact name.
-	if hasUnusualChars(c.PeerName) && !(ct.Verified && ct.NameConflict == "") {
-		warn = append(warn, "the peer's name contains non-ASCII characters that may imitate another name")
-	}
+	// Names in any script are fine; look-alikes of names you already know
+	// are caught above (nameKey folds confusable letters).
 	c.PeerWarning = strings.Join(warn, " ")
 	if c.PeerWarning != "" {
 		a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Check " + c.PeerName + "'s identity", Message: c.PeerWarning, ConversationID: c.RoomID})

@@ -41,7 +41,7 @@ Pairing happens outside A2A, with a one-time code that the two people pass betwe
 - **Chain keys:** one per direction:
   - host to joiner: `HKDF(root, th, "agent-talk/chain/h2j")`
   - joiner to host: `HKDF(root, th, "agent-talk/chain/j2h")`
-- **Confirmation:** both people compare a safety number made from the two signing keys before any message is accepted.
+- **Confirmation:** the one-time code identifies the peer (the host's fingerprint is in the code, and only someone with the code can join), so each side sends a signed confirmation right after pairing. When there is an identity warning, or a person has asked for it, both people compare a safety number made from the two signing keys before confirming. No message is accepted before both confirmations.
 
 ## Sealing a message
 

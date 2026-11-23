@@ -134,7 +134,7 @@ func (c *Config) applyPolicy(p *Policy) {
 		c.Notify.Command = ""
 	}
 	if p.ConfirmEveryConversation {
-		c.RememberConfirmed = false
+		c.RememberConfirmed, c.ConfirmSafetyNumber = false, true
 	}
 }
 
