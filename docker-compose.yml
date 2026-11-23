@@ -77,7 +77,7 @@ services:
   # Builds the native Agent Talk program for this Mac into ./bin (no Go needed):
   #   docker compose run --rm build-mac
   build-mac:
-    image: golang:1.24-alpine
+    image: golang:1.26-alpine
     profiles: ["tools"]
     working_dir: /src
     volumes: [".:/src"]

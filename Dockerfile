@@ -1,6 +1,6 @@
 # Agent Talk relay: store-and-forward only, sees ciphertext only.
 # Build:  docker compose build      Run:  docker compose up -d
-FROM golang:1.24-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY . .
 RUN go mod tidy && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent-talk ./cmd/agent-talk \
