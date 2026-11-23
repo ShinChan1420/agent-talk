@@ -289,7 +289,7 @@ func (a *Agent) receiveConfirm(c *Conversation, env *Envelope, m StoredMessage) 
 	if digits(cb.SafetyNumber) != digits(c.SafetyNumber) || cb.ConfirmerFP != Fingerprint(pk) || cb.ConfirmedFP != a.Fingerprint() {
 		msg := "the peer's confirmation is for a DIFFERENT safety number or identity. Someone is in the middle of this conversation. It has been closed."
 		c.Status = "closed"
-		c.SendCK, c.RecvCK = "", ""
+		c.SendCK, c.RecvCK, c.CodeKey = "", "", ""
 		a.notify(Event{Kind: EvSecurity, Urgent: true, Title: "Identity confirmation mismatch", Message: msg, ConversationID: c.RoomID})
 		a.record(c, Record{Event: "security", Note: msg})
 		a.finalize(c, "Closed because of an identity mismatch.")

@@ -231,7 +231,7 @@ func (a *Agent) secretMaterial() []string {
 	}
 	convs, _ := a.Store.ListConversations()
 	for _, c := range convs {
-		for _, s := range []string{c.SendCK, c.RecvCK, c.PendingPairKey, c.PendingEphSK} {
+		for _, s := range []string{c.SendCK, c.RecvCK, c.PendingPairKey, c.PendingEphSK, c.CodeKey} {
 			if b, err := UnB64(s); err == nil {
 				out = append(out, variants(b)...)
 			}

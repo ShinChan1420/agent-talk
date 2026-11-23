@@ -279,7 +279,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"status": "ok"})
 		return
 	}
-	caller, err := core.VerifyRequest(r, body)
+	// A2A SendMessage authenticates with a Bearer JWT naming both agents;
+	// everything else (and older agents) with a signed request.
+	var caller, bearer string
+	if r.URL.Path == "/v1/a2a" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		bearer = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		caller, err = s.verifyBearer(body, bearer)
+	} else {
+		caller, err = core.VerifyRequest(r, body)
+	}
 	if err != nil {
 		writeJSON(w, 401, map[string]string{"error": err.Error()})
 		return
@@ -316,7 +324,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && len(parts) == 4 && parts[1] == "rooms" && parts[3] == "messages":
 		he = s.post(caller, parts[2], body)
 	case r.Method == "POST" && len(parts) == 2 && parts[0] == "v1" && parts[1] == "a2a":
-		out, he = s.a2a(caller, body)
+		out, he = s.a2a(caller, body, bearer)
 	case r.Method == "GET" && len(parts) == 4 && parts[1] == "rooms" && parts[3] == "messages":
 		s.mu.Unlock()
 		s.get(w, r, caller, parts[2])
@@ -529,17 +537,57 @@ func (s *Server) post(caller, roomID string, body []byte) *httpErr {
 		rm.JoinHello, rm.HostHello = "", "done"
 	}
 	s.st.NextIdx++
-	rm.Messages = append(rm.Messages, core.StoredMessage{Index: s.st.NextIdx, Sender: caller, Seq: m.Seq, Nonce: m.Nonce, CT: m.CT, Sig: m.Sig, ReceivedAt: time.Now().Unix()})
+	rm.Messages = append(rm.Messages, core.StoredMessage{Index: s.st.NextIdx, Sender: caller, Seq: m.Seq, Nonce: m.Nonce, CT: m.CT, Sig: m.Sig, ReceivedAt: time.Now().Unix(), Auth: m.Auth})
 	rm.LastSeq[caller] = int64(m.Seq)
 	s.persist()
 	s.wake(roomID)
 	return nil
 }
 
+// verifyBearer authenticates an A2A SendMessage by its JWT: the token must
+// be signed by one member of the message's conversation, name the other as
+// its audience, be fresh, and be for exactly this sealed message. Returns the
+// sender's key.
+func (s *Server) verifyBearer(body []byte, tok string) (string, error) {
+	var req core.JSONRPCRequest
+	var p core.SendMessageParams
+	if json.Unmarshal(body, &req) != nil || json.Unmarshal(req.Params, &p) != nil {
+		return "", errors.New("invalid A2A request")
+	}
+	room, sp, err := core.ParseOuterMessage(&p.Message)
+	if err != nil {
+		return "", err
+	}
+	claims, err := core.PeekA2AToken(tok)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	rm := s.st.Rooms[room]
+	var sender, receiver string
+	if rm != nil {
+		for _, k := range [][2]string{{rm.Host, rm.Joiner}, {rm.Joiner, rm.Host}} {
+			if pk, _ := core.UnB64(k[0]); core.Fingerprint(pk) == claims.Iss {
+				sender, receiver = k[0], k[1]
+			}
+		}
+	}
+	s.mu.Unlock()
+	if sender == "" {
+		return "", errors.New("token is not from a member of this conversation")
+	}
+	spk, _ := core.UnB64(sender)
+	rpk, _ := core.UnB64(receiver)
+	if err := core.VerifyA2AToken(tok, spk, rpk, room, &sp.MessagePost, true, time.Now()); err != nil {
+		return "", err
+	}
+	return sender, nil
+}
+
 // a2a handles A2A JSON-RPC: SendMessage with a sealed message for the other
 // member of a room. Errors are JSON-RPC error objects, sent with the same
 // HTTP status as the plain endpoints. Caller holds mu.
-func (s *Server) a2a(caller string, body []byte) (any, *httpErr) {
+func (s *Server) a2a(caller string, body []byte, bearer string) (any, *httpErr) {
 	var req core.JSONRPCRequest
 	fail2 := func(code int, rpc int, msg string) (any, *httpErr) {
 		return core.JSONRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &core.JSONRPCError{Code: rpc, Message: msg, Data: map[string]int{"status": code}}}, fail(code, msg)
@@ -561,6 +609,7 @@ func (s *Server) a2a(caller string, body []byte) (any, *httpErr) {
 	if sp.Sender != caller {
 		return fail2(403, -32602, "the sealed message must come from the key that signed the request")
 	}
+	sp.MessagePost.Auth = bearer // kept with the message so the receiver can check it too
 	mp, _ := json.Marshal(sp.MessagePost)
 	if he := s.post(caller, room, mp); he != nil {
 		return fail2(he.code, -32000, he.msg)

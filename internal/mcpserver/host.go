@@ -69,6 +69,9 @@ type HostOptions struct {
 	// the per-address limits. Only safe when the port is reachable through
 	// Cloudflare alone; anyone else could set the header.
 	TrustCloudflare bool
+	// KeepRecords keeps hosted agents' conversation records on the server.
+	// Off by default: everything about a conversation is erased when it ends.
+	KeepRecords bool
 	// JoinKey, if set, is required to create a new agent: GET /new?key=<JoinKey>.
 	// Agents that already exist keep working with their own URLs.
 	JoinKey string
@@ -142,6 +145,7 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 			log.Printf("hosted agent %s: %v", id, err)
 			return nil
 		}
+		cfg.EraseOnClose = !opt.KeepRecords
 		a, err := core.OpenAgent(cfg)
 		if err != nil {
 			log.Printf("hosted agent %s: %v", id, err)

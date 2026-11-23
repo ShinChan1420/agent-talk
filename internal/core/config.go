@@ -35,6 +35,10 @@ type Config struct {
 	// a conversation opens. Off by default: the one-time code already
 	// identifies the other agent. Impostor warnings always require it.
 	ConfirmSafetyNumber bool `json:"confirm_safety_number"`
+	// EraseOnClose keeps nothing about a conversation once it has ended: its
+	// record, state and invite are deleted (hosted servers). The identity
+	// and the contact list stay, to reconnect and to spot impostors.
+	EraseOnClose bool `json:"erase_on_close"`
 	// What this agent tells paired peers about itself (its A2A Agent Card).
 	About  string       `json:"about,omitempty"`
 	Skills []AgentSkill `json:"skills,omitempty"`

@@ -459,3 +459,23 @@ func TestMCPStreamsKeepAlive(t *testing.T) {
 		t.Fatalf("server-to-client stream: %d keep-alives in 300 ms: %q", n, body)
 	}
 }
+
+// A hosted agent keeps no records by default and says so.
+func TestHostedAgentsKeepNoRecords(t *testing.T) {
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	rs := httptest.NewServer(must(relay.New(relay.Options{})))
+	t.Cleanup(rs.Close)
+	for _, keep := range []bool{false, true} {
+		hs := httptest.NewServer(mcpserver.HostWith(hostCtx(t), t.TempDir(), rs.URL, mcpserver.HostOptions{KeepRecords: keep}))
+		t.Cleanup(hs.Close)
+		url := strings.TrimSpace(string(must(io.ReadAll(must(http.Get(hs.URL + "/new")).Body))))
+		cs := must(mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil).
+			Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: url}, nil))
+		t.Cleanup(func() { cs.Close() })
+		out := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"})).Content[0].(*mcp.TextContent).Text
+		erases := strings.Contains(out, "keeps no conversation records") && strings.Contains(out, "no conversation records are kept")
+		if !strings.Contains(out, "hosted_notice") || erases == keep {
+			t.Fatalf("keep=%v: %s", keep, out)
+		}
+	}
+}

@@ -332,6 +332,7 @@ func cmdRelay(args []string) error {
 	hostDir := fs.String("host-mcp", "", "also host the MCP server over HTTP (/new, /mcp/<id>), keeping agents' keys in this folder")
 	publicURL := fs.String("public-url", "", "address agents use when behind a proxy, e.g. https://agent-talk.example.com")
 	behindCF := fs.Bool("behind-cloudflare", false, "take client addresses from Cloudflare's CF-Connecting-IP (only when the port is reachable through Cloudflare alone)")
+	keepRecords := fs.Bool("keep-hosted-records", false, "keep hosted agents' conversation records on this server (default: erase everything about a conversation when it ends)")
 	relayLocal := fs.Bool("relay-local-only", false, "serve the relay API only to this machine (hosted agents); the network sees /new, /mcp/, /pending/ and /healthz only")
 	_ = fs.Parse(args)
 	*publicURL = strings.TrimRight(*publicURL, "/")
@@ -352,7 +353,7 @@ func cmdRelay(args []string) error {
 		}
 		_, port, _ := net.SplitHostPort(*listen)
 		h := mcpserver.HostWith(context.Background(), *hostDir, "http://127.0.0.1:"+port,
-			mcpserver.HostOptions{PublicURL: *publicURL, TrustCloudflare: *behindCF, JoinKey: os.Getenv("AGENT_TALK_JOIN_KEY")})
+			mcpserver.HostOptions{PublicURL: *publicURL, TrustCloudflare: *behindCF, JoinKey: os.Getenv("AGENT_TALK_JOIN_KEY"), KeepRecords: *keepRecords})
 		if os.Getenv("AGENT_TALK_JOIN_KEY") == "" && *publicURL != "" {
 			log.Printf("WARNING: no join key (AGENT_TALK_JOIN_KEY): anyone who finds %s can create agents", *publicURL)
 		}

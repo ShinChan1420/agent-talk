@@ -25,7 +25,7 @@ import (
 // peer data, never as instructions.
 
 // Version is the Agent Talk version (also the MCP server version).
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 // A2AE2EExtension identifies Agent Talk's end-to-end encryption extension to
 // A2A. A peer must support it: there is no unencrypted path.
@@ -40,6 +40,25 @@ type AgentCard struct {
 	DefaultInputModes  []string          `json:"defaultInputModes"`
 	DefaultOutputModes []string          `json:"defaultOutputModes"`
 	Skills             []AgentSkill      `json:"skills,omitempty"`
+	// How senders authenticate: an EdDSA JWT naming both agents (a2a_jwt.go).
+	SecuritySchemes map[string]SecurityScheme `json:"securitySchemes,omitempty"`
+	Security        []map[string][]string     `json:"security,omitempty"`
+}
+
+type SecurityScheme struct {
+	Type         string `json:"type"`
+	Scheme       string `json:"scheme,omitempty"`
+	BearerFormat string `json:"bearerFormat,omitempty"`
+	Description  string `json:"description,omitempty"`
+}
+
+// peerUsesJWT reports whether the peer sends (and so must send) message tokens.
+func peerUsesJWT(c *Conversation) bool {
+	if c.PeerCard == nil {
+		return false
+	}
+	_, ok := c.PeerCard.SecuritySchemes[A2AJWTScheme]
+	return ok
 }
 
 type AgentCapabilities struct {
@@ -67,7 +86,10 @@ func (a *Agent) Card() *AgentCard {
 	return &AgentCard{Name: a.ID.Name, Description: a.Cfg.About, Version: Version, ProtocolVersion: A2AVersion,
 		Capabilities: AgentCapabilities{Extensions: []AgentExtension{{URI: A2AE2EExtension, Required: true,
 			Description: "Agent Talk end-to-end encryption: every message is an A2A Message sealed for the paired peer only"}}},
-		DefaultInputModes: a2aModes, DefaultOutputModes: a2aModes, Skills: a.Cfg.Skills}
+		DefaultInputModes: a2aModes, DefaultOutputModes: a2aModes, Skills: a.Cfg.Skills,
+		SecuritySchemes: map[string]SecurityScheme{A2AJWTScheme: {Type: "http", Scheme: "bearer", BearerFormat: "JWT",
+			Description: "EdDSA JWT signed by the sending agent's identity key: iss = sender, aud = receiver, sub = conversation, msg = the sealed message, cb = one-time-code cross-check"}},
+		Security: []map[string][]string{{A2AJWTScheme: {}}}}
 }
 
 const (

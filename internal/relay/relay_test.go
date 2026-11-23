@@ -418,3 +418,54 @@ func TestRelayLocalOnly(t *testing.T) {
 		t.Fatalf("relay API unreachable on IPv6 loopback: %d", c)
 	}
 }
+
+// A2A SendMessage with "Authorization: Bearer <JWT>" naming both agents.
+func TestRelayA2ABearerToken(t *testing.T) {
+	ts := newRelay(t, relay.Options{})
+	host, joiner, room, _ := setupRoom(t, ts.URL)
+	send := func(tok string, seq uint64) (int, core.JSONRPCResponse) {
+		params, _ := json.Marshal(core.SendMessageParams{Message: core.OuterMessage(room, pub(joiner), sealed(joiner, room, seq))})
+		body := js(core.JSONRPCRequest{JSONRPC: "2.0", ID: "1", Method: "SendMessage", Params: params})
+		req, _ := http.NewRequest("POST", ts.URL+"/v1/a2a", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out core.JSONRPCResponse
+		json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	tokFor := func(sk ed25519.PrivateKey, to string, seq uint64) string {
+		return core.MakeA2AToken(sk, to, room, sealed(joiner, room, seq), nil)
+	}
+	if code, res := send(tokFor(joiner, pub(host), 0), 0); code != 200 || res.Error != nil {
+		t.Fatalf("valid token: %d %+v", code, res.Error)
+	}
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/rooms/"+room+"/messages?after=0", nil)
+	core.SignRequest(req, host, nil)
+	resp, _ := http.DefaultClient.Do(req)
+	var got core.MessagesResponse
+	json.NewDecoder(resp.Body).Decode(&got)
+	resp.Body.Close()
+	if len(got.Messages) != 1 || got.Messages[0].Auth == "" {
+		t.Fatalf("token not stored with the message: %+v", got)
+	}
+	outsider := key()
+	old := core.A2ATokenTTL
+	core.A2ATokenTTL = -5 * time.Minute
+	expired := tokFor(joiner, pub(host), 1)
+	core.A2ATokenTTL = old
+	for name, tok := range map[string]string{
+		"audience is not the other member": tokFor(joiner, pub(outsider), 1),
+		"token for a different message":    tokFor(joiner, pub(host), 7),
+		"signed by an outsider":            core.MakeA2AToken(outsider, pub(host), room, sealed(joiner, room, 1), nil),
+		"expired":                          expired,
+		"garbage":                          "a.b.c",
+	} {
+		if code, res := send(tok, 1); code != 401 || res.Error == nil && code == 200 {
+			t.Errorf("%s: HTTP %d", name, code)
+		}
+	}
+}

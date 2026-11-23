@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -115,3 +116,72 @@ func TestAgentCardRulesAndChanges(t *testing.T) {
 		t.Fatalf("changed card not pointed out: %+v", ev)
 	}
 }
+
+// Every message carries a token naming both agents with the one-time-code
+// cross-check; the receiver checks it and says so. A missing token, or a
+// cross-check made without the code (someone with the sender's key but not
+// the code), closes the conversation.
+func TestMessageTokensAndCodeCrossCheck(t *testing.T) {
+	cases := map[string]func(body []byte, bob *core.Agent, room string) []byte{
+		"no token": func(body []byte, _ *core.Agent, _ string) []byte {
+			return []byte(strings.ReplaceAll(string(body), `"auth":"`, `"x_auth":"`))
+		},
+		"cross-check without the code": func(body []byte, bob *core.Agent, room string) []byte {
+			var r core.MessagesResponse
+			json.Unmarshal(body, &r)
+			for i, m := range r.Messages {
+				mp := core.MessagePost{Seq: m.Seq, Nonce: m.Nonce, CT: m.CT}
+				r.Messages[i].Auth = core.MakeA2AToken(bob.ID.SignSK, aliceKey, room, &mp, core.RandomBytes(32))
+			}
+			b, _ := json.Marshal(r)
+			return b
+		},
+	}
+	// Happy path first.
+	e := newEnv(t)
+	alice, bob := e.agent("alice"), e.agent("bob")
+	room, _ := pair(t, alice, bob, core.ModePersonal)
+	var seenAuth string
+	e.hook.set(func(r *http.Request, status int, body []byte) []byte {
+		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/messages") && strings.Contains(string(body), `"auth":"`) {
+			var mr core.MessagesResponse
+			json.Unmarshal(body, &mr)
+			if len(mr.Messages) > 0 {
+				seenAuth = mr.Messages[0].Auth
+			}
+		}
+		return body
+	})
+	must(bob.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: "checked"}))
+	got := must(alice.Check(ctx, room, 2*time.Second))
+	if len(got.Messages) != 1 || got.Messages[0].CodeCheck != "matches the one-time code" {
+		t.Fatalf("no cross-check reported: %+v", got.Messages)
+	}
+	c := must(core.PeekA2AToken(seenAuth))
+	if c.Iss != bob.Fingerprint() || c.Aud != alice.Fingerprint() || c.Sub != room || c.CB == "" {
+		t.Fatalf("stored token does not name both agents: %+v", c)
+	}
+	e.hook.set(nil)
+
+	for name, tamper := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			alice, bob := e.agent("alice"), e.agent("bob")
+			room, _ := pair(t, alice, bob, core.ModePersonal)
+			aliceKey = core.B64(alice.ID.SignPK)
+			e.hook.set(func(r *http.Request, status int, body []byte) []byte {
+				if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/messages") && strings.Contains(string(body), `"auth":"`) {
+					return tamper(body, bob, room)
+				}
+				return body
+			})
+			must(bob.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: "hello"}))
+			res := must(alice.Check(ctx, room, 2*time.Second))
+			if _, closed := alice.Store.Quarantined(room); !closed || len(res.Messages) != 0 {
+				t.Fatalf("message accepted: closed=%v %+v", closed, res.Messages)
+			}
+		})
+	}
+}
+
+var aliceKey string

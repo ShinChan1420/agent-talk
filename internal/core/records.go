@@ -189,7 +189,7 @@ func (a *Agent) finalize(c *Conversation, why string) {
 	// (Messages already received but not yet read by the agent stay queued,
 	// encrypted, until the next check_messages hands them over and clears them.)
 	c.Requests, c.Skipped = map[string]*RequestState{}, nil
-	c.SendCK, c.RecvCK, c.PendingPairKey, c.PendingEphSK, c.PendingHello = "", "", "", "", ""
+	c.SendCK, c.RecvCK, c.PendingPairKey, c.PendingEphSK, c.PendingHello, c.CodeKey = "", "", "", "", "", ""
 	_ = a.Store.SaveConversation(c)
 	if sc, err := a.Store.LoadStorage(); err == nil && sc.Locked {
 		path := a.Store.TranscriptPath(c.RoomID)
@@ -223,6 +223,33 @@ func (s *Store) recordBase(id string) string {
 
 func (s *Store) TranscriptPath(id string) string {
 	return filepath.Join(s.RecordsDir, s.recordBase(id)+".agent-talk")
+}
+
+// EraseConversation deletes everything stored about a conversation: its
+// state, record, record index and audit copy (erase_on_close). The state
+// goes first, under the append lock, so an integrity check never sees a
+// half-erased conversation.
+func (s *Store) EraseConversation(id string) error {
+	if err := safeID(id); err != nil {
+		return err
+	}
+	s.amu.Lock()
+	defer s.amu.Unlock()
+	paths := []string{s.path("conversations", id+".json")}
+	if s.RecordsDir != "" { // record paths are only meaningful with a records folder
+		paths = append(paths, s.TranscriptPath(id), s.AuditPath(id))
+	}
+	paths = append(paths, s.path("transcripts", id+".head"))
+	var errs []error
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	s.nmu.Lock()
+	delete(s.names, id)
+	s.nmu.Unlock()
+	return errors.Join(errs...)
 }
 
 func (s *Store) AuditPath(id string) string {

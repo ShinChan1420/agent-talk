@@ -338,6 +338,7 @@ func (a *Agent) deriveSession(c *Conversation, eph *ecdh.PrivateKey, peer *Hello
 	if err != nil {
 		return err
 	}
+	c.CodeKey = B64(codeCheckKey(pairKey))
 	psk := sessionPSK(pairKey)
 	ikm := append(append(append(append(append([]byte{}, parts[0]...), parts[1]...), parts[2]...), parts[3]...), psk...)
 	Wipe(psk)
@@ -1186,12 +1187,16 @@ func (a *Agent) sealAndPost(ctx context.Context, c *Conversation, plain []byte) 
 	}
 	nb, cb := B64(nonce), B64(ct)
 	sig := B64(ed25519.Sign(a.ID.SignSK, MessageSigBytes(c.RoomID, me, seq, nb, cb)))
-	post := a.relay(c.RelayURL).PostMessage
+	mp := &MessagePost{Seq: seq, Nonce: nb, CT: cb, Sig: sig}
+	var err2 error
 	if c.A2AWire {
-		post = a.relay(c.RelayURL).SendA2A
+		codeKey, _ := UnB64(c.CodeKey)
+		err2 = a.relay(c.RelayURL).SendA2A(ctx, c.RoomID, mp, MakeA2AToken(a.ID.SignSK, c.PeerSignPK, c.RoomID, mp, codeKey))
+	} else {
+		err2 = a.relay(c.RelayURL).PostMessage(ctx, c.RoomID, mp)
 	}
-	if err := post(ctx, c.RoomID, &MessagePost{Seq: seq, Nonce: nb, CT: cb, Sig: sig}); err != nil {
-		return 0, "", nil, err
+	if err2 != nil {
+		return 0, "", nil, err2
 	}
 	return seq, sig, ct, nil
 }
@@ -1212,8 +1217,9 @@ type Incoming struct {
 	SentAt         string        `json:"sent_at"`
 	Spec           *RequestSpec  `json:"spec,omitempty"`
 	Report         *ResultReport `json:"report,omitempty"`
-	Data           []any         `json:"data,omitempty"` // structured data the peer sent (A2A data parts)
-	A2A            *A2APayload   `json:"a2a,omitempty"`  // the same message as A2A v1.0 (check_messages a2a=true)
+	Data           []any         `json:"data,omitempty"`       // structured data the peer sent (A2A data parts)
+	CodeCheck      string        `json:"code_check,omitempty"` // the message's one-time-code cross-check
+	A2A            *A2APayload   `json:"a2a,omitempty"`        // the same message as A2A v1.0 (check_messages a2a=true)
 	Evaluation     *Evaluation   `json:"evaluation,omitempty"`
 	Sensitive      []Finding     `json:"sensitive,omitempty"`
 	Risk           Risk          `json:"risk"`
@@ -1273,6 +1279,23 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	ct, err2 := UnB64(m.CT)
 	if errors.Join(err1, err2) != nil {
 		return nil, errors.New("malformed message")
+	}
+	// The sender's A2A token names both agents and this message, and carries
+	// the one-time-code cross-check. Required from peers that declare it.
+	codeChecked := false
+	if c.A2AWire && peerUsesJWT(c) {
+		if m.Auth == "" {
+			return nil, errors.New("message has no A2A token naming both agents")
+		}
+		if err := VerifyA2AToken(m.Auth, peerPK, a.ID.SignPK, c.RoomID, &MessagePost{Seq: m.Seq, Nonce: m.Nonce, CT: m.CT}, false, time.Now()); err != nil {
+			return nil, errors.New("message token rejected: " + err.Error())
+		}
+		if key, _ := UnB64(c.CodeKey); len(key) > 0 {
+			if err := CheckCodeBinding(m.Auth, key); err != nil {
+				return nil, err
+			}
+			codeChecked = true
+		}
 	}
 
 	// Work on copies; commit ratchet state only if decryption succeeds.
@@ -1368,6 +1391,9 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	}
 	in.Data = extra
 	in.A2A = a2aFor(c.RoomID, &env, extra)
+	if codeChecked {
+		in.CodeCheck = "matches the one-time code"
+	}
 	in.Risk = AssessRisk(env.Subject + "\n" + env.Body + "\n" + env.Spec.Text() + "\n" + env.Report.Text() + "\n" + dataText)
 
 	switch in.TreatAs {
@@ -1612,7 +1638,7 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 			}
 			if mr.Closed && cur.Status != "closed" {
 				cur.Status = "closed"
-				cur.SendCK, cur.RecvCK, cur.Skipped = "", "", nil
+				cur.SendCK, cur.RecvCK, cur.Skipped, cur.CodeKey = "", "", nil, ""
 				if mr.ClosedReason == "integrity" {
 					a.record(cur, Record{Event: "security", Note: "the other side detected a modification and closed the conversation immediately"})
 					a.finalize(cur, "Closed immediately: the other side detected that someone tried to modify the conversation.")
@@ -1641,6 +1667,36 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 	}
 	for _, c := range idle {
 		a.closeIdle(ctx, c)
+	}
+	a.eraseFinished()
+}
+
+// eraseFinished deletes, with erase_on_close, every conversation that has
+// ended (once the agent has been handed everything still queued for it) and
+// every invite that can no longer be used.
+func (a *Agent) eraseFinished() {
+	if !a.Cfg.EraseOnClose {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	convs, _ := a.Store.ListConversations()
+	for _, c := range convs {
+		if c.Status == "closed" && len(c.Inbox) == 0 {
+			if a.Store.EraseConversation(c.RoomID) == nil {
+				a.vmu.Lock()
+				delete(a.verified, c.RoomID)
+				a.vmu.Unlock()
+			}
+		}
+	}
+	invs, _ := a.Store.ListInvites()
+	now := time.Now().Unix()
+	for _, inv := range invs {
+		// Joins are still accepted up to an hour after expiry (see processInvites).
+		if inv.Revoked || len(inv.Rooms) >= inv.MaxJoins || now > inv.ExpiresAt+3600 {
+			_ = a.Store.DeleteInvite(inv.InviteID)
+		}
 	}
 }
 
@@ -2036,7 +2092,7 @@ func (a *Agent) closeWith(ctx context.Context, id, why string) error {
 	}
 	_ = a.relay(c.RelayURL).CloseRoomFor(ctx, id, c.Cursor, reason)
 	c.Status = "closed"
-	c.SendCK, c.RecvCK, c.Skipped = "", "", nil // destroy keys
+	c.SendCK, c.RecvCK, c.Skipped, c.CodeKey = "", "", nil, "" // destroy keys
 	_ = a.Store.SaveConversation(c)
 	note := "closed by " + a.ID.Name + "; session keys destroyed"
 	if why != "" {

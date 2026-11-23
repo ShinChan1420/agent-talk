@@ -183,7 +183,7 @@ func (a *Agent) emergencyClose(ctx context.Context, id, reason string) {
 	if c, err := a.Store.LoadConversation(id); err == nil {
 		if _, verr := a.Store.VerifyTranscriptFile(id); verr == nil {
 			c.Status = "closed"
-			c.SendCK, c.RecvCK, c.Skipped = "", "", nil
+			c.SendCK, c.RecvCK, c.Skipped, c.CodeKey = "", "", nil, ""
 			_ = a.Store.SaveConversation(c)
 			a.record(c, Record{Event: "security", Note: "INTEGRITY FAILURE, conversation closed immediately: " + reason})
 			a.finalize(c, "Closed immediately because something was modified.")

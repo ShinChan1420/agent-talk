@@ -54,6 +54,8 @@ type MessagePost struct {
 	Nonce string `json:"nonce"`
 	CT    string `json:"ct"`
 	Sig   string `json:"sig"`
+	// Auth is set by the relay from the verified Authorization header.
+	Auth string `json:"auth,omitempty"`
 }
 
 // ---------- A2A on the wire ----------
@@ -124,11 +126,13 @@ func ParseOuterMessage(m *A2AMessage) (room string, sp *SealedPart, err error) {
 	return m.ContextID, sp, nil
 }
 
-// SendA2A sends a sealed message with A2A SendMessage.
-func (c *RelayClient) SendA2A(ctx context.Context, room string, m *MessagePost) error {
+// SendA2A sends a sealed message with A2A SendMessage. token, if set, is
+// the A2A message JWT sent as "Authorization: Bearer"; otherwise the request
+// is signed the older way.
+func (c *RelayClient) SendA2A(ctx context.Context, room string, m *MessagePost, token string) error {
 	params, _ := json.Marshal(SendMessageParams{Message: OuterMessage(room, B64(c.SK.Public().(ed25519.PublicKey)), m)})
 	var resp JSONRPCResponse
-	if err := c.do(ctx, "POST", "/v1/a2a", JSONRPCRequest{JSONRPC: "2.0", ID: B64(RandomBytes(8)), Method: "SendMessage", Params: params}, &resp); err != nil {
+	if err := c.doAuth(ctx, "POST", "/v1/a2a", JSONRPCRequest{JSONRPC: "2.0", ID: B64(RandomBytes(8)), Method: "SendMessage", Params: params}, &resp, token); err != nil {
 		return err
 	}
 	if resp.Error != nil {
@@ -145,6 +149,7 @@ type StoredMessage struct {
 	CT         string `json:"ct"`
 	Sig        string `json:"sig"`
 	ReceivedAt int64  `json:"received_at"`
+	Auth       string `json:"auth,omitempty"` // the sender's A2A token (JWT)
 }
 
 type MessagesResponse struct {
@@ -221,6 +226,12 @@ type RelayError struct {
 func (e *RelayError) Error() string { return fmt.Sprintf("relay: %d %s", e.Status, e.Msg) }
 
 func (c *RelayClient) do(ctx context.Context, method, path string, in, out any) error {
+	return c.doAuth(ctx, method, path, in, out, "")
+}
+
+// doAuth sends with "Authorization: Bearer <bearer>" when bearer is set,
+// else with the signed-request header.
+func (c *RelayClient) doAuth(ctx context.Context, method, path string, in, out any, bearer string) error {
 	var body []byte
 	if in != nil {
 		body, _ = json.Marshal(in)
@@ -230,7 +241,11 @@ func (c *RelayClient) do(ctx context.Context, method, path string, in, out any) 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	SignRequest(req, c.SK, body)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	} else {
+		SignRequest(req, c.SK, body)
+	}
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 70 * time.Second}

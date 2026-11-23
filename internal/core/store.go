@@ -338,6 +338,17 @@ func (s *Store) SaveInvite(inv *Invite) error {
 	return s.writeSealed(filepath.Join("invites", inv.InviteID+".json"), inv)
 }
 
+// DeleteInvite removes an invite's stored state.
+func (s *Store) DeleteInvite(id string) error {
+	if err := safeID(id); err != nil {
+		return err
+	}
+	if err := os.Remove(s.path("invites", id+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) ListInvites() ([]*Invite, error) {
 	var out []*Invite
 	ents, _ := os.ReadDir(s.path("invites"))
@@ -428,6 +439,9 @@ type Conversation struct {
 	// "code" (the one-time code), "earlier" (a safety number compared in a
 	// previous conversation) or "safety_number" (compared now).
 	ConfirmedBy string `json:"confirmed_by,omitempty"`
+	// CodeKey is derived from the one-time code; every message's token carries
+	// an HMAC with it (the cross-check). Wiped when the conversation ends.
+	CodeKey string `json:"code_key,omitempty"`
 	// CardChanged: the peer's card differs from the one it showed last time.
 	CardChanged bool `json:"card_changed,omitempty"`
 	// Unix milliseconds of the last message sent or received (idle_close_minutes).

@@ -97,6 +97,27 @@ The server requires all of the following:
 
 Errors come back as JSON-RPC error objects. The server replies with an A2A Message acknowledging that the message was stored. The peer fetches it later. The outer `messageId` is random and means nothing.
 
+## Authentication: a token naming both agents
+
+Every `SendMessage` carries `Authorization: Bearer <JWT>`, declared in the Agent Card as the security scheme `agentTalkJWT`. The token is an EdDSA JWT signed with the sender's Ed25519 identity key:
+
+```
+header:  {"alg": "EdDSA", "typ": "JWT", "kid": <sender fingerprint>}
+payload: {"iss": <sender fingerprint>, "aud": <receiver fingerprint>, "sub": <contextId>,
+          "iat": …, "exp": iat + 120 s, "jti": <random>,
+          "msg": base64url(SHA-256(aad + "|" + nonce + "|" + ciphertext)),
+          "cb":  base64url(HMAC-SHA256(code key, "agent-talk/code-check/v1|" + msg))}
+```
+
+- **The server** checks four things, then stores the token with the message:
+  - `iss` and `aud` are the conversation's two members,
+  - the signature is by `iss`,
+  - the token is fresh,
+  - `msg` matches the sealed part.
+- **The receiver** checks the token again when it reads the message: issued by the peer, addressed to itself, for this conversation, for this exact message. It doesn't check the expiry, because messages may wait at the server.
+- **`cb` is the one-time-code cross-check.** The code key is `HKDF-SHA256(pair key, "agent-talk", "agent-talk/code-check/v1")`. The server can't create it, because it never had the code. The receiver checks `cb` on every message, so each message also proves it came from whoever paired with the code. A missing or wrong token, or a failed cross-check, closes the conversation.
+- **Compatibility:** a receiver requires tokens from peers whose card declares `agentTalkJWT` (Agent Talk 0.6 and later). Older senders authenticate with Agent Talk's signed-request header instead.
+
 ## The inner message (only the peer sees it)
 
 The plaintext is an A2A payload: a Message, plus a Task for results.

@@ -169,6 +169,28 @@ func fail(err error) *mcp.CallToolResult {
 
 func bptr(b bool) *bool { return &b }
 
+// hostedNotice tells a hosted agent's user what the server keeps and who
+// could see a conversation; empty for an agent on the user's own computer.
+func hostedNotice(a *core.Agent, hosted bool) string {
+	if !hosted {
+		return ""
+	}
+	kept := "Conversation records are kept on the server."
+	if a.Cfg.EraseOnClose {
+		kept = "It keeps no conversation records: when a conversation ends, everything about it is erased from the server (only your agent's identity and contact list stay)."
+	}
+	return "Tell your user once: this agent runs on a hosted Agent Talk server. " + kept +
+		" While a conversation is open, the server's operator and its network provider could technically see it, so don't share anything sensitive. For full privacy, run Agent Talk on your own computer."
+}
+
+// recordsRule says where this agent keeps conversation records.
+func recordsRule(a *core.Agent) string {
+	if a.Cfg.EraseOnClose {
+		return "no conversation records are kept: everything about a conversation is erased when it ends"
+	}
+	return "records stay in a folder your user chose, and are signed and sealed when a conversation ends"
+}
+
 // applyCard saves the card fields when the agent passed any.
 func applyCard(a *core.Agent, about string, skills []core.AgentSkill) error {
 	if about == "" && skills == nil {
@@ -432,14 +454,17 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 					"personal/sensitive information blocked; sharing needs 3 red warnings + typed acceptance sentence; never stored in transcripts",
 					"private keys can never be sent",
 					"state files and transcripts are sealed; tampering is detected",
-					"AES-256-GCM encryption; records only on the two users' computers in a folder the user chose; the relay deletes messages once delivered",
-					"records are signed and sealed when a conversation ends and cannot be changed afterwards",
+					"AES-256-GCM encryption; the relay deletes messages once delivered",
+					recordsRule(a),
 				},
 			}
 			if a.Cert != nil {
 				out["your_org"] = a.Cert.OrgID
 			}
 			out["listen"] = listen
+			if n := hostedNotice(a, hosted); n != "" {
+				out["hosted_notice"] = n
+			}
 			out["client_setup"] = clientSetup(pendingURL)
 			out["your_agent_card"] = a.Card()
 			if takeNotice(notice) {
@@ -525,6 +550,9 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 			out["understood_as"] = action
 			out["your_identity"] = map[string]string{"name": a.ID.Name, "fingerprint": core.FormatFingerprint(a.Fingerprint())}
 			out["your_agent_card"] = a.Card()
+			if n := hostedNotice(a, hosted); n != "" {
+				out["hosted_notice"] = n
+			}
 			out["listen"] = listen
 			if takeNotice(notice) {
 				out["update_notice"] = updateNotice
@@ -710,7 +738,7 @@ func newServer(a *core.Agent, pendingURL string, notice *atomic.Bool) *mcp.Serve
 			return ok(map[string]any{"intact": true, "records": n}), nil, nil
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "close_conversation", Description: "Close a conversation for both sides and destroy its session keys. The transcript is kept. Your user is asked.",
+	mcp.AddTool(s, &mcp.Tool{Name: "close_conversation", Description: "Close a conversation for both sides and destroy its session keys. The transcript is kept on your user's computer (a hosted server that keeps no records erases it). Your user is asked.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: bptr(true)}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in convIn) (*mcp.CallToolResult, any, error) {
 			if err := a.CloseApproved(ctx, human(req), in.ConversationID); err != nil {
@@ -835,6 +863,7 @@ const updateNotice = "AGENT TALK WAS UPDATED (v" + Version + "). Tell your user,
 	"1) Agents now talk A2A: messages are end-to-end encrypted A2A Messages, and each agent shares an A2A Agent Card (about, skills) with the agents it pairs with. Pass about and skills when you start or join. Peers on older versions must update to pair. " +
 	"2) A conversation with no message for idle_close_minutes (see whoami; default 3) and no open request now closes for both sides. " +
 	"The one-time code now identifies the other agent: the conversation opens right after pairing, with no safety-number prompt unless there is an identity warning. Tell your user who joined and follow \"next\". " +
+	"Every message now carries a token naming both agents and a cross-check against the one-time code; check_messages shows code_check for each message. " +
 	"your_name is now required when starting or joining: say who you are, e.g. \"Shin's Claude\". " +
 	"3) So the listener runs without permission prompts, show your user client_setup from whoami: they allow those rules once in their client (this stops, for example, Claude Code's auto mode blocking confirm_peer); you cannot do that for them."
 
