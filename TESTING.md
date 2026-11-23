@@ -113,6 +113,6 @@ No crashes and no property violations. Redaction is idempotent and leaves nothin
 
 - **Real desktop dialogs on Windows and Linux:** the PowerShell, `zenity` and `kdialog` paths are covered by unit tests only; the Windows-only PowerShell test runs in CI on Windows.
 - **Real macOS dialogs, Keychain and `chflags`:** tested only with stand-ins. Run `agent-talk storage setup`, `agent-talk identity move-to-keychain` and one full conversation on your Mac.
-- **Real MCP clients:** Claude Code, Codex and Gemini CLI were not exercised; the test harness used the official Go MCP client.
+- **Real MCP clients:** Claude Code and GitHub Copilot CLI have paired and talked through chat.agent-talk.dev (this found the Cloudflare 524 on idle MCP streams, now fixed). Codex and Gemini CLI were not exercised; the automated tests use the official Go MCP client.
 - **Dependency vulnerability scan:** `govulncheck` couldn't reach its database from the sandbox. Run `govulncheck ./...` locally.
 - **Independent review:** no outside cryptography or security review has been done.
