@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,6 +35,10 @@ var hostedID = regexp.MustCompile(`^[0-9a-f]{32}([0-9a-f]{16})?$`)
 // NewAgentsPerHour caps how many new hosted agents one client address can
 // create, so nobody can fill the host's disk or goroutines with agents.
 var NewAgentsPerHour = 20
+
+// ListenerWait is how long /pending/<token>/wait holds the listener's request
+// when nothing arrives. The listen command's --max-time is 10 s longer.
+var ListenerWait = 10 * time.Minute
 
 // safeHost guards the Host header: it ends up inside a shell command the agent runs.
 var safeHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
@@ -123,7 +128,13 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 		return nil
 	}, &mcp.StreamableHTTPOptions{SessionTimeout: SessionIdle}))
 	mux.HandleFunc("/pending/", func(w http.ResponseWriter, r *http.Request) {
-		tok := filepath.Base(r.URL.Path)
+		// /pending/<token>       counts what is waiting (?wait=N, max 55, long-polls)
+		// /pending/<token>/wait  the listener: holds until something is waiting, up to 10 min
+		tok, mode, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/pending/"), "/")
+		if mode != "" && mode != "wait" {
+			http.Error(w, "unknown agent", http.StatusNotFound)
+			return
+		}
 		var h *hosted
 		// ponytail: scans every agent folder per poll; index tokens if a host grows past a few hundred agents.
 		ents, _ := os.ReadDir(root)
@@ -138,10 +149,14 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		// ?wait=N (max 55) holds the request until something is queued, so the
-		// agent's listener wakes at once instead of polling every few seconds.
+		// Holding the request until something is queued lets the agent's
+		// listener wake at once instead of polling every few seconds.
 		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
-		n := h.a.WaitPending(r.Context(), time.Duration(max(0, min(wait, 55)))*time.Second)
+		d := time.Duration(max(0, min(wait, 55))) * time.Second
+		if mode == "wait" {
+			d = ListenerWait
+		}
+		n := h.a.WaitPending(r.Context(), d)
 		if !h.notice.Load() {
 			n++ // wake the listener so the agent reads the update notice
 		}

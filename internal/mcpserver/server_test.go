@@ -3,6 +3,7 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -80,7 +81,7 @@ func (c *client) elicit(ctx context.Context, req *mcp.ElicitRequest) (*mcp.Elici
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": d}}, nil
 	case strings.Contains(req.Params.Message, "Your one-time invite code"):
 		c.shown = codeRe.FindString(req.Params.Message)
-		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
+		return &mcp.ElicitResult{Action: "accept"}, nil
 	case strings.Contains(string(schema), `"choice"`):
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"choice": "Cancel"}}, nil
 	case strings.Contains(req.Params.Message, "Paste the one-time code"):
@@ -527,5 +528,160 @@ func TestAgentMustSayWhoItIs(t *testing.T) {
 	a.mustCall("create_invite", map[string]any{"your_name": "Shin's Claude"})
 	if a.agent.ID.Name != "Shin's Claude" {
 		t.Fatal("name from create_invite not applied")
+	}
+}
+
+// promptClient connects an agent to a client whose prompts are answered by h.
+func promptClient(t *testing.T, relayURL string, h func(*mcp.ElicitRequest) (*mcp.ElicitResult, error)) (*mcp.ClientSession, *core.Agent) {
+	t.Helper()
+	cfg := core.DefaultConfig()
+	cfg.AgentName, cfg.DataDir, cfg.RelayURL = "Shin's Claude", filepath.Join(t.TempDir(), "a"), relayURL
+	a := must(core.OpenAgent(cfg))
+	must(a.SetupStorage(context.Background(), desktopHuman{folder: t.TempDir()}))
+	st, ct := mcp.NewInMemoryTransports()
+	must(mcpserver.New(a).Connect(context.Background(), st, nil))
+	cs := must(mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, &mcp.ClientOptions{
+		ElicitationHandler: func(_ context.Context, r *mcp.ElicitRequest) (*mcp.ElicitResult, error) { return h(r) }}).Connect(context.Background(), ct, nil))
+	t.Cleanup(func() { cs.Close() })
+	return cs, a
+}
+
+// The code prompt has nothing to fill in, and the code is alone on the last
+// line, so a client that shortens long prompts never hides it.
+func TestCodePromptShowsWholeCodeWithNothingToFill(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	var msgs []string
+	var schemas []string
+	cs, _ := promptClient(t, ts.URL, func(r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		msgs = append(msgs, r.Params.Message)
+		schemas = append(schemas, string(must(json.Marshal(r.Params.RequestedSchema))))
+		return &mcp.ElicitResult{Action: "accept"}, nil
+	})
+	must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_invite", Arguments: map[string]any{}}))
+	if len(msgs) != 1 {
+		t.Fatalf("%d prompts", len(msgs))
+	}
+	lines := strings.Split(msgs[0], "\n")
+	if last := lines[len(lines)-1]; !regexp.MustCompile(`^AL1-[PEU]-[A-Z2-7-]+$`).MatchString(last) {
+		t.Fatalf("code is not alone on the last line: %q", last)
+	}
+	if !strings.Contains(lines[0], "never to an AI") || !strings.Contains(lines[0], "expires") {
+		t.Fatalf("instructions should come first: %q", lines[0])
+	}
+	if strings.Contains(schemas[0], `"required"`) || strings.Contains(schemas[0], `"enum"`) {
+		t.Fatalf("the code prompt asks the person to fill something in: %s", schemas[0])
+	}
+}
+
+// Declining the code prompt revokes the invite.
+func TestDecliningCodePromptRevokesInvite(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	cs, a := promptClient(t, ts.URL, func(*mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		return &mcp.ElicitResult{Action: "decline"}, nil
+	})
+	res := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_invite", Arguments: map[string]any{}}))
+	if out := res.Content[0].(*mcp.TextContent).Text; !res.IsError || !strings.Contains(out, "revoked") {
+		t.Fatalf("decline: %s", out)
+	}
+	if _, live := a.List(); len(live) != 0 {
+		t.Fatal("a declined invite is still live")
+	}
+}
+
+// A client that cannot show a prompt without fields gets one choice instead.
+func TestCodePromptFallsBackForStrictClients(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	n := 0
+	cs, a := promptClient(t, ts.URL, func(r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		n++
+		if s := string(must(json.Marshal(r.Params.RequestedSchema))); !strings.Contains(s, `"done"`) {
+			return nil, errors.New("schema must have at least one property")
+		}
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"done": "done"}}, nil
+	})
+	res := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_invite", Arguments: map[string]any{}}))
+	if res.IsError || n != 2 {
+		t.Fatalf("fallback failed after %d prompts: %s", n, res.Content[0].(*mcp.TextContent).Text)
+	}
+	if _, live := a.List(); len(live) != 1 {
+		t.Fatal("invite not live after the fallback prompt")
+	}
+}
+
+// send_message carries structured data as an A2A data part, and
+// check_messages returns the A2A form only when asked.
+func TestA2AOverMCP(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	a, b := newClient(t, ts.URL, "a", true), newClient(t, ts.URL, "b", true)
+	a.mustCall("create_invite", map[string]any{})
+	b.joinWith = a.shown
+	var card core.PairEvent
+	json.Unmarshal([]byte(b.mustCall("join_conversation", map[string]any{"wait_seconds": 1})), &card)
+	a.mustCall("check_messages", map[string]any{})
+	b.mustCall("check_messages", map[string]any{})
+	room := card.ConversationID
+	a.sn = must(a.agent.Store.LoadConversation(room)).SafetyNumber
+	b.sn = a.sn
+	a.mustCall("confirm_peer", map[string]any{"conversation_id": room})
+	b.mustCall("confirm_peer", map[string]any{"conversation_id": room})
+	a.mustCall("check_messages", map[string]any{"conversation_id": room})
+	b.mustCall("check_messages", map[string]any{"conversation_id": room})
+
+	parse := func(out string) core.CheckResult {
+		var r core.CheckResult
+		json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &r)
+		return r
+	}
+	b.mustCall("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "build status", "data": map[string]any{"build": 1234, "ok": true}})
+	plain := parse(a.mustCall("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 2}))
+	if len(plain.Messages) != 1 || plain.Messages[0].A2A != nil || len(plain.Messages[0].Data) != 1 {
+		t.Fatalf("default view: data should be shown, A2A form only on request: %+v", plain.Messages)
+	}
+	b.mustCall("send_message", map[string]any{"conversation_id": room, "kind": "note", "body": "again"})
+	withA2A := parse(a.mustCall("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 2, "a2a": true}))
+	if len(withA2A.Messages) != 1 || withA2A.Messages[0].A2A == nil || withA2A.Messages[0].A2A.Message.Parts[0].Text != "again" {
+		t.Fatalf("a2a=true: %+v", withA2A.Messages)
+	}
+}
+
+// about and skills become this agent's A2A Agent Card; the other side sees
+// it on pairing, marked as the peer's own words.
+func TestAgentCardOverMCP(t *testing.T) {
+	mcpserver.Desktop = noDesktop{}
+	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
+	ts := httptest.NewServer(must(relay.New(relay.Options{})))
+	defer ts.Close()
+	a, b := newClient(t, ts.URL, "a", true), newClient(t, ts.URL, "b", true)
+	out := a.mustCall("establish_conversation", map[string]any{"user_request": "I would like to start a conversation", "your_name": "Shin's Claude",
+		"about": "Shin's coding agent for the agent-talk repo", "skills": []map[string]any{{"id": "go-tests", "name": "Run Go tests", "tags": []string{"go"}}}})
+	if !strings.Contains(out, `"your_agent_card"`) || !strings.Contains(out, "go-tests") {
+		t.Fatalf("own card not shown: %s", out)
+	}
+	b.joinWith = a.shown
+	b.mustCall("establish_conversation", map[string]any{"user_request": "I would like to join a conversation", "your_name": "Alex's Codex", "wait_seconds": 1})
+	got := a.mustCall("check_messages", map[string]any{})
+	if !strings.HasPrefix(got, "SECURITY NOTICE") || !strings.Contains(got, `"peer_agent_card"`) || !strings.Contains(got, `"protocolVersion": "1.0"`) {
+		t.Fatalf("peer card missing or not marked as peer data: %s", got)
+	}
+	b.mustCall("check_messages", map[string]any{}) // picks up the host's answer
+	bview := b.mustCall("list_conversations", map[string]any{})
+	if !strings.HasPrefix(bview, "SECURITY NOTICE") || !strings.Contains(bview, "Shin's coding agent for the agent-talk repo") {
+		t.Fatalf("joiner does not see the host's card: %s", bview)
+	}
+	// Nothing secret goes into a card.
+	if out, isErr := a.call("create_invite", map[string]any{"about": "my password: hunter22hunter"}); !isErr || !strings.Contains(out, "sensitive") {
+		t.Fatalf("sensitive card accepted: %s", out)
 	}
 }

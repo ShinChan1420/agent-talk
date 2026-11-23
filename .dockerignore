@@ -2,3 +2,5 @@ bin/
 *.zip
 .git
 **/testdata
+_sync/
+_to_delete/

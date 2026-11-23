@@ -102,3 +102,28 @@ func TestHelloWithoutARealNameIsRefused(t *testing.T) {
 		t.Fatalf("unnamed agent created an invite: %v", err)
 	}
 }
+
+// A peer without an Agent Card (an older version) or with a card that does
+// not match its hello is refused at pairing.
+func TestHelloWithoutAcceptableCardIsRefused(t *testing.T) {
+	a := testAgent(t, "alice")
+	eph, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	key := RandomBytes(32)
+	for name, mutate := range map[string]func(*Hello){
+		"no card":           func(h *Hello) { h.Card = nil },
+		"card for someone":  func(h *Hello) { h.Card.Name = "mallory" },
+		"no e2e extension":  func(h *Hello) { h.Card.Capabilities.Extensions = nil },
+		"other A2A version": func(h *Hello) { h.Card.ProtocolVersion = "0.3" },
+	} {
+		plain, _ := a.makeHello("joiner", ModePersonal, "inv", "room", eph, "", false)
+		var h Hello
+		json.Unmarshal(plain, &h)
+		mutate(&h)
+		h.SignWith(a.ID.SignSK)
+		b, _ := json.Marshal(h)
+		sealed, _ := sealHello(key, b, "inv", "room", "joiner")
+		if _, _, err := openHello(key, sealed, "inv", "room", "joiner"); err == nil {
+			t.Errorf("%s: hello accepted", name)
+		}
+	}
+}

@@ -302,3 +302,72 @@ func TestRelayInviteCaps(t *testing.T) {
 		t.Fatalf("fourth invite from one address with a new key: %d", c)
 	}
 }
+
+// rpc sends a signed A2A JSON-RPC request and returns the HTTP status and response.
+func rpc(t *testing.T, base string, sk ed25519.PrivateKey, method string, message core.A2AMessage) (int, core.JSONRPCResponse) {
+	t.Helper()
+	params, _ := json.Marshal(core.SendMessageParams{Message: message})
+	body := js(core.JSONRPCRequest{JSONRPC: "2.0", ID: "1", Method: method, Params: params})
+	req, _ := http.NewRequest("POST", base+"/v1/a2a", bytes.NewReader(body))
+	core.SignRequest(req, sk, body)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out core.JSONRPCResponse
+	json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func sealed(sk ed25519.PrivateKey, room string, seq uint64) *core.MessagePost {
+	var mp core.MessagePost
+	json.Unmarshal(msg(sk, room, seq), &mp)
+	return &mp
+}
+
+// Messages are sent with A2A SendMessage; only sealed messages using the
+// end-to-end extension are accepted, and the relay checks them like before.
+func TestRelayA2ASendMessage(t *testing.T) {
+	ts := newRelay(t, relay.Options{})
+	host, joiner, room, _ := setupRoom(t, ts.URL)
+
+	code, res := rpc(t, ts.URL, joiner, "SendMessage", core.OuterMessage(room, pub(joiner), sealed(joiner, room, 0)))
+	if code != 200 || res.Error != nil || res.Result == nil {
+		t.Fatalf("valid SendMessage: %d %+v", code, res.Error)
+	}
+	// The host fetches it as usual.
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/rooms/"+room+"/messages?after=0", nil)
+	core.SignRequest(req, host, nil)
+	resp, _ := http.DefaultClient.Do(req)
+	var got core.MessagesResponse
+	json.NewDecoder(resp.Body).Decode(&got)
+	resp.Body.Close()
+	if len(got.Messages) != 1 || got.Messages[0].Sender != pub(joiner) {
+		t.Fatalf("stored message not delivered: %+v", got)
+	}
+
+	plain := core.OuterMessage(room, pub(joiner), sealed(joiner, room, 1))
+	plain.Extensions = nil
+	textOnly := core.A2AMessage{MessageID: "x", Role: "ROLE_USER", ContextID: room, Extensions: []string{core.A2AE2EExtension}, Parts: []core.A2APart{{Text: "hello in plaintext"}}}
+	cases := []struct {
+		name   string
+		sk     ed25519.PrivateKey
+		method string
+		m      core.A2AMessage
+		status int
+	}{
+		{"no end-to-end extension", joiner, "SendMessage", plain, 400},
+		{"plaintext part", joiner, "SendMessage", textOnly, 400},
+		{"other method", joiner, "GetTask", core.OuterMessage(room, pub(joiner), sealed(joiner, room, 1)), 404},
+		{"sender is not the signer", host, "SendMessage", core.OuterMessage(room, pub(joiner), sealed(joiner, room, 1)), 403},
+		{"replayed sequence number", joiner, "SendMessage", core.OuterMessage(room, pub(joiner), sealed(joiner, room, 0)), 409},
+		{"outsider", key(), "SendMessage", core.OuterMessage(room, pub(joiner), sealed(joiner, room, 1)), 403},
+	}
+	for _, c := range cases {
+		code, res := rpc(t, ts.URL, c.sk, c.method, c.m)
+		if code != c.status || res.Error == nil || res.Error.Message == "" {
+			t.Errorf("%s: HTTP %d, JSON-RPC error %+v (want HTTP %d with an error object)", c.name, code, res.Error, c.status)
+		}
+	}
+}

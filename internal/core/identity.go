@@ -44,6 +44,7 @@ type Contact struct {
 	Revoked      bool   `json:"revoked"`
 	RevokedAt    string `json:"revoked_at,omitempty"`
 	NameConflict string `json:"name_conflict,omitempty"`
+	CardSHA      string `json:"card_sha,omitempty"` // fingerprint of the last Agent Card seen
 }
 
 func (s *Store) LoadContacts() (map[string]*Contact, error) {
@@ -142,6 +143,12 @@ func (a *Agent) pinPeer(c *Conversation) {
 		ct.Name = c.PeerName
 	}
 	ct.LastSeen = now
+	if h := cardHash(c.PeerCard); h != "" {
+		if ct.CardSHA != "" && ct.CardSHA != h {
+			c.CardChanged = true
+		}
+		ct.CardSHA = h
+	}
 	if c.PeerCert != nil {
 		ct.Org = c.PeerCert.OrgID
 	}

@@ -31,6 +31,9 @@ type Config struct {
 	// A peer key the human confirmed once is confirmed automatically in later
 	// conversations (same key, not revoked, no impostor warning).
 	RememberConfirmed bool `json:"remember_confirmed_contacts"`
+	// What this agent tells paired peers about itself (its A2A Agent Card).
+	About  string       `json:"about,omitempty"`
+	Skills []AgentSkill `json:"skills,omitempty"`
 
 	Approval   ApprovalConfig   `json:"approval"`
 	Enterprise EnterpriseConfig `json:"enterprise"`
@@ -189,6 +192,9 @@ func (c *Config) Validate() error {
 	}
 	if c.InviteTTLMinutes <= 0 || c.MaxMessageBytes <= 0 {
 		return errors.New("invite_ttl_minutes and max_message_bytes must be positive")
+	}
+	if err := checkCard(&AgentCard{Name: c.AgentName, Description: c.About, Skills: c.Skills}); err != nil {
+		return fmt.Errorf("about/skills (your Agent Card): %w", err)
 	}
 	if c.IdleCloseMinutes < 0 {
 		return errors.New("idle_close_minutes must be 0 (never) or more")

@@ -353,7 +353,8 @@ func TestMaliciousRelayCannotImpersonateHost(t *testing.T) {
 			room := strings.Split(r.URL.Path, "/")[3]
 			eph, _ := ecdh.X25519().GenerateKey(rand.Reader)
 			h := core.Hello{V: 1, Role: "host", Name: "host", SignPK: core.B64(mallory.ID.SignPK), DHPK: core.B64(mallory.ID.DHPK.Bytes()),
-				EphPK: core.B64(eph.PublicKey().Bytes()), Mode: "personal", InviteID: code.InviteIDString(), RoomID: room, KDF: core.SessionKDF, Time: time.Now().Unix()}
+				EphPK: core.B64(eph.PublicKey().Bytes()), Mode: "personal", InviteID: code.InviteIDString(), RoomID: room, KDF: core.SessionKDF, Card: mallory.Card(), Time: time.Now().Unix()}
+			h.Card.Name = "host"
 			h.SignWith(mallory.ID.SignSK) // validly signed, but by the wrong identity
 			plain, _ := json.Marshal(h)
 			nonce, ct, _ := core.Seal(code.PairKey(), plain, []byte("agent-talk/hello/v1|"+code.InviteIDString()+"|"+room+"|host"))

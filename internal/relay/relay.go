@@ -294,6 +294,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out, he = s.hello(caller, r.Method, parts[2], body)
 	case r.Method == "POST" && len(parts) == 4 && parts[1] == "rooms" && parts[3] == "messages":
 		he = s.post(caller, parts[2], body)
+	case r.Method == "POST" && len(parts) == 2 && parts[0] == "v1" && parts[1] == "a2a":
+		out, he = s.a2a(caller, body)
 	case r.Method == "GET" && len(parts) == 4 && parts[1] == "rooms" && parts[3] == "messages":
 		s.mu.Unlock()
 		s.get(w, r, caller, parts[2])
@@ -305,6 +307,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		he = fail(404, "not found")
 	}
 	s.mu.Unlock()
+	if he != nil && out != nil { // A2A JSON-RPC error object
+		writeJSON(w, he.code, out)
+		return
+	}
 	if he != nil {
 		writeJSON(w, he.code, map[string]string{"error": he.msg})
 		return
@@ -507,6 +513,39 @@ func (s *Server) post(caller, roomID string, body []byte) *httpErr {
 	s.persist()
 	s.wake(roomID)
 	return nil
+}
+
+// a2a handles A2A JSON-RPC: SendMessage with a sealed message for the other
+// member of a room. Errors are JSON-RPC error objects, sent with the same
+// HTTP status as the plain endpoints. Caller holds mu.
+func (s *Server) a2a(caller string, body []byte) (any, *httpErr) {
+	var req core.JSONRPCRequest
+	fail2 := func(code int, rpc int, msg string) (any, *httpErr) {
+		return core.JSONRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &core.JSONRPCError{Code: rpc, Message: msg, Data: map[string]int{"status": code}}}, fail(code, msg)
+	}
+	if json.Unmarshal(body, &req) != nil || req.JSONRPC != "2.0" {
+		return fail2(400, -32600, "invalid JSON-RPC request")
+	}
+	if req.Method != "SendMessage" {
+		return fail2(404, -32601, "method not found: this relay accepts SendMessage only")
+	}
+	var p core.SendMessageParams
+	if json.Unmarshal(req.Params, &p) != nil {
+		return fail2(400, -32602, "invalid params")
+	}
+	room, sp, err := core.ParseOuterMessage(&p.Message)
+	if err != nil {
+		return fail2(400, -32602, err.Error())
+	}
+	if sp.Sender != caller {
+		return fail2(403, -32602, "the sealed message must come from the key that signed the request")
+	}
+	mp, _ := json.Marshal(sp.MessagePost)
+	if he := s.post(caller, room, mp); he != nil {
+		return fail2(he.code, -32000, he.msg)
+	}
+	ack := core.A2AMessage{MessageID: core.B64(core.RandomBytes(12)), Role: "ROLE_AGENT", ContextID: room, Parts: []core.A2APart{{Text: "stored for the other agent"}}}
+	return core.JSONRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"message": ack}}, nil
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request, caller, roomID string) {

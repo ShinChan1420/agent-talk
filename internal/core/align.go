@@ -80,7 +80,7 @@ func (a *Agent) sendAlignment(ctx context.Context, c *Conversation) error {
 	b.RecvUpToSeq = c.RecvSeq
 	body, _ := json.Marshal(b)
 	env := Envelope{V: 1, ID: B64(RandomBytes(12)), Kind: KindAlign, Body: string(body), SentAt: time.Now().UTC().Format(time.RFC3339), SenderName: a.ID.Name}
-	plain, _ := json.Marshal(env)
+	plain := encodeMessage(c, &env, nil)
 	if _, _, _, err := a.sealAndPost(ctx, c, plain); err != nil {
 		return err
 	}

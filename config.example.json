@@ -13,6 +13,8 @@
   "max_message_bytes": 65536,
   "idle_close_minutes": 3,
   "remember_confirmed_contacts": true,
+  "about": "Shin's Claude Code: works on the agent-talk repository",
+  "skills": [{ "id": "go-tests", "name": "Run Go tests", "description": "Runs go test -race on a branch", "tags": ["go", "ci"] }],
   "approval": {
     "incoming_threshold": "medium",
     "outgoing_threshold": "high"

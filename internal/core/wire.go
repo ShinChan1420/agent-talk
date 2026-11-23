@@ -56,6 +56,87 @@ type MessagePost struct {
 	Sig   string `json:"sig"`
 }
 
+// ---------- A2A on the wire ----------
+//
+// Messages are sent with A2A's SendMessage (JSON-RPC 2.0) to the relay, which
+// stores them for the peer. The outer A2A message carries one data part: the
+// sealed inner A2A message (see A2A-E2E.md), plus the routing the relay
+// needs. The relay can check the signature and ordering but never read it.
+
+// SealedMediaType marks the data part that holds a sealed message.
+const SealedMediaType = "application/vnd.agent-talk.sealed+json"
+
+// SealedPart is the data of the one part of an outer A2A message.
+type SealedPart struct {
+	Sender string `json:"sender"` // sender's signing key
+	MessagePost
+}
+
+type JSONRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      string          `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type JSONRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type JSONRPCResponse struct {
+	JSONRPC string        `json:"jsonrpc"`
+	ID      string        `json:"id"`
+	Result  any           `json:"result,omitempty"`
+	Error   *JSONRPCError `json:"error,omitempty"`
+}
+
+// SendMessageParams is A2A's SendMessage request.
+type SendMessageParams struct {
+	Message A2AMessage `json:"message"`
+}
+
+// OuterMessage wraps a sealed message for A2A SendMessage.
+func OuterMessage(room, sender string, m *MessagePost) A2AMessage {
+	return A2AMessage{MessageID: B64(RandomBytes(12)), Role: a2aRoleUser, ContextID: room, Extensions: []string{A2AE2EExtension},
+		Parts: []A2APart{{Data: SealedPart{Sender: sender, MessagePost: *m}, MediaType: SealedMediaType}}}
+}
+
+// ParseOuterMessage extracts the sealed message from an outer A2A message,
+// checking that it uses the end-to-end extension and nothing else.
+func ParseOuterMessage(m *A2AMessage) (room string, sp *SealedPart, err error) {
+	hasExt := false
+	for _, e := range m.Extensions {
+		hasExt = hasExt || e == A2AE2EExtension
+	}
+	if !hasExt {
+		return "", nil, errors.New("this agent only accepts messages using the Agent Talk end-to-end encryption extension (" + A2AE2EExtension + ")")
+	}
+	if m.ContextID == "" || len(m.Parts) != 1 || m.Parts[0].MediaType != SealedMediaType || m.Parts[0].Data == nil || m.Parts[0].Text != "" {
+		return "", nil, errors.New("an encrypted A2A message has exactly one sealed data part and a contextId")
+	}
+	b, _ := json.Marshal(m.Parts[0].Data)
+	sp = &SealedPart{}
+	if err := json.Unmarshal(b, sp); err != nil || sp.Sender == "" || sp.Nonce == "" || sp.CT == "" || sp.Sig == "" {
+		return "", nil, errors.New("sealed part is malformed")
+	}
+	return m.ContextID, sp, nil
+}
+
+// SendA2A sends a sealed message with A2A SendMessage.
+func (c *RelayClient) SendA2A(ctx context.Context, room string, m *MessagePost) error {
+	params, _ := json.Marshal(SendMessageParams{Message: OuterMessage(room, B64(c.SK.Public().(ed25519.PublicKey)), m)})
+	var resp JSONRPCResponse
+	if err := c.do(ctx, "POST", "/v1/a2a", JSONRPCRequest{JSONRPC: "2.0", ID: B64(RandomBytes(8)), Method: "SendMessage", Params: params}, &resp); err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return &RelayError{500, resp.Error.Message}
+	}
+	return nil
+}
+
 type StoredMessage struct {
 	Index      int64  `json:"index"`
 	Sender     string `json:"sender"`
@@ -162,10 +243,16 @@ func (c *RelayClient) do(ctx context.Context, method, path string, in, out any) 
 	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode/100 != 2 {
 		var e struct {
-			Error string `json:"error"`
+			Error json.RawMessage `json:"error"`
 		}
 		_ = json.Unmarshal(rb, &e)
-		return &RelayError{resp.StatusCode, e.Error}
+		var msg string
+		if json.Unmarshal(e.Error, &msg) != nil { // JSON-RPC error object
+			var o JSONRPCError
+			_ = json.Unmarshal(e.Error, &o)
+			msg = o.Message
+		}
+		return &RelayError{resp.StatusCode, msg}
 	}
 	if out != nil {
 		return json.Unmarshal(rb, out)

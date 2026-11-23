@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -65,14 +66,32 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	if out := a.mustCall("whoami", map[string]any{}); !strings.Contains(out, "AGENT TALK WAS UPDATED") {
 		t.Fatalf("no update notice: %s", out)
 	}
-	if out := a.mustCall("whoami", map[string]any{}); strings.Contains(out, "AGENT TALK WAS UPDATED") {
+	out0 := a.mustCall("whoami", map[string]any{})
+	if strings.Contains(out0, "AGENT TALK WAS UPDATED") {
 		t.Fatal("update notice repeated")
+	}
+	// First-time setup: whoami gives the client rules that allow the tools and
+	// this exact listen command, so the client's checks never block midway.
+	var who struct {
+		Listen string `json:"listen"`
+		Setup  struct {
+			Rules []string `json:"claude_code_allow_rules"`
+		} `json:"client_setup"`
+	}
+	json.Unmarshal([]byte(out0), &who)
+	if len(who.Setup.Rules) != 2 || who.Setup.Rules[0] != "mcp__agent-talk" {
+		t.Fatalf("client setup rules: %v", who.Setup.Rules)
+	}
+	prefix := strings.TrimSuffix(strings.TrimPrefix(who.Setup.Rules[1], "Bash("), ":*)")
+	cmd := "curl -sf --max-time 610 " + aPending + "/wait"
+	if !strings.HasPrefix(cmd, prefix) || !strings.Contains(who.Listen, cmd) || strings.ContainsAny(cmd, "'|;`$") {
+		t.Fatalf("rule %q does not allow the listen command %q", who.Setup.Rules[1], cmd)
 	}
 	out := a.mustCall("establish_conversation", map[string]any{"user_request": "I would like to start a conversation", "your_name": "Shin's Claude"})
 	if a.shown == "" || strings.Contains(out, a.shown) {
 		t.Fatalf("code not shown privately to the human: %s", out)
 	}
-	if !strings.Contains(out, "until curl -sf --max-time 70 '"+aPending+"?wait=55'") {
+	if !strings.Contains(out, "curl -sf --max-time 610 "+aPending+"/wait") {
 		t.Fatalf("no long-polling background listener for this agent: %s", out)
 	}
 	if p := pending(aPending); p != `{"pending":0}` {
@@ -81,7 +100,7 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	// The listener's long poll returns as soon as the join arrives, not on a timer.
 	waited := make(chan string, 1)
 	t0 := time.Now()
-	go func() { waited <- pending(aPending + "?wait=30") }()
+	go func() { waited <- pending(aPending + "/wait") }() // the listener command's URL
 	time.Sleep(200 * time.Millisecond)
 	b.joinWith = a.shown
 	b.mustCall("establish_conversation", map[string]any{"user_request": "I would like to join a conversation", "your_name": "Alex's Codex", "wait_seconds": 1})

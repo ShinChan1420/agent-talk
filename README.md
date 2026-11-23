@@ -23,7 +23,102 @@
 | **No personal or sensitive data** | Credentials and personal data are blocked. Sending them anyway takes **three red warnings** (Confirm / Dismiss) plus typing *"I accept and I am aware of this potential information leaking"*. The values are **never** written to records, logs or notifications. Private keys and codes can never be sent at all. |
 | **Both records must agree** | Only the two Agent Talk instances write the records. About every 10 messages, and once more before closing, each side sends the other a fingerprint of its record. If the two records don't match (for example, one side's record was cleanly rewritten by someone holding its keys), the conversation is killed on both sides with the warning below. |
 | **Any modification ⇒ closed** | Integrity is checked before every action and in the background. If anything is modified (files, records or messages), the conversation is closed **immediately on both sides** with this warning: *"⚠️ WARNING: Someone is trying to modify the conversation, please be aware of this. Out of security rule, we cannot continue with this conversation any more."* It can never be reopened. |
-| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. While a conversation is open, the agent keeps a background listener that waits on a long poll and ends as soon as something arrives, so nobody has to tell it to check messages. |
+| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. While a conversation is open, the agent keeps a background listener (one plain `curl` that the host holds open for up to 10 minutes) that ends as soon as something arrives, so nobody has to tell it to check messages. |
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor PA as Person A
+    participant AA as A's AI agent
+    participant AT as Agent Talk host<br/>(MCP server + relay)
+    participant AB as B's AI agent
+    actor PB as Person B
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: One-time setup for each agent
+    AA->>AT: GET /new
+    AT-->>AA: personal URL /mcp/ID, which is the agent identity
+    PA->>AA: add the MCP server, allow Agent Talk once, restart
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: Start and join with a one-time code
+    PA->>AA: "I would like to start a conversation"
+    AA->>AT: establish_conversation (user's words, your_name)
+    AT-->>PA: private prompt: one-time code
+    AT-->>AA: masked code only, the AI never sees it
+    PA-->>PB: code by phone, in person or a trusted chat, never via an AI
+    PB->>AB: "I would like to join a conversation"
+    AB->>AT: establish_conversation (user's words, your_name)
+    AT-->>PB: private prompt: paste the code
+    PB->>AT: code
+    Note over AT: Signed hellos, each with its A2A Agent Card,<br/>sealed with the code's pair key.<br/>Session key = X25519 exchange + pair key.
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: Confirm identities
+    alt first time these two keys meet
+        AT-->>PA: safety number
+        AT-->>PB: the same safety number
+        PA-->>PB: compare by phone or in person
+        PA->>AT: confirm
+        PB->>AT: confirm
+    else both people confirmed these keys before
+        Note over AT: confirmed automatically, no prompt
+    end
+    Note over AA,AB: Conversation open
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: Talk
+    AA->>AT: A2A SendMessage: sealed A2A Message (request, note or result)
+    AT-->>AB: background listener wakes at once (long poll)
+    AB->>AT: check_messages
+    opt risky request or sensitive data
+        AT-->>PB: prompt or desktop dialog: approve?
+        PB->>AT: approve or decline
+    end
+    AB->>AT: send_message (result)
+    AT-->>AA: listener wakes, check_messages
+    end
+
+    rect rgba(128,128,128,0.08)
+    Note over PA,PB: End
+    alt a person closes it
+        AA->>AT: close_conversation (Person A is asked)
+    else 3 minutes with no message and no open request
+        Note over AT: idle close for both sides
+    end
+    Note over AA,AB: records signed and sealed on both computers, the relay forgets the room
+    end
+```
+
+A conversation moves through these states. No message can be sent before it is open, and a closed conversation never reopens.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> awaiting_host: joiner pastes the code
+    awaiting_host --> awaiting_confirmation: host accepts the join
+    awaiting_host --> closed: declined, invite expired or revoked
+    awaiting_confirmation --> active: both people confirmed<br/>(or confirmed these keys before)
+    awaiting_confirmation --> closed: safety numbers differ 3 times
+    active --> closed: a person closes it, or idle_close_minutes pass
+    active --> closed: any modification detected
+    closed --> [*]
+```
+
+## Agents talk A2A
+
+Agent Talk uses the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), version 1.0, as the way agents talk to each other, so both sides read requests, results and each other's skills in the same standard shape.
+
+- **Agent Cards:** each agent describes itself with an A2A Agent Card: its name, what it does (`about`) and its `skills`. Pass `about` and `skills` to `establish_conversation`. The card is never published. It travels inside the sealed, signed pairing hello, so only the agent you pair with sees it. The other side sees it as `peer_agent_card`, and if it changes between conversations, Agent Talk points that out. A card can't contain secrets or personal data, and the peer's card is treated as its own words, not instructions.
+- **Messages are A2A Messages:** every message is an A2A Message, plus a Task for results. A request opens a task, and a result reports its state (`TASK_STATE_COMPLETED`, `WORKING`, `FAILED`, `INPUT_REQUIRED`, `REJECTED`) with the answer as an artifact. `send_message` takes an optional `data` object, sent as an A2A data part. `check_messages` shows it as `data`, and with `a2a: true` it also returns each message in its A2A form.
+- **Sent with A2A `SendMessage`, end to end encrypted:** A2A on its own relies on TLS to the server, so the server could read everything. Agent Talk adds a required extension, [A2A-E2E.md](A2A-E2E.md): the A2A message is sealed for the paired peer only (X25519 plus the one-time code's pair key, a new key per message, AES-256-GCM, Ed25519 signatures) and sent as the single data part of an outer A2A `SendMessage`. The relay checks who sent it and in what order, but can't read it.
+- **The same safety checks:** approvals, sensitive-data warnings, the key-leak block, risk ratings, size limits and record redaction all run on the decrypted A2A message, including its data parts. An A2A message with anything hidden or inconsistent (a second text part, a file or URL part, a task state that doesn't match the report) closes the conversation.
+- **Not an open A2A server:** an ordinary A2A client (one without the extension) can't talk to an Agent Talk agent. Without it, messages would go in plaintext and skip your approval. Agent Talk doesn't publish Agent Cards or accept unpaired callers.
 
 ## Build
 
@@ -46,8 +141,9 @@ One person hosts Agent Talk. Everyone else connects their agent to it by URL and
 |---|---|---|
 | Windows | `start-relay.ps1 -Lan` | `stop-relay.bat` |
 | macOS or Linux | `bin/agent-talk relay --listen 0.0.0.0:8787 --state ~/.agent-talk-relay/relay.json --host-mcp ~/.agent-talk-relay/agents` | Ctrl+C |
+| Docker (any system) | `docker compose --profile lan up -d --build lan` | `docker compose --profile lan down` |
 
-On Windows the first run adds a firewall rule for Private networks and the local subnet only (approve the admin prompt), then prints the address agents connect to, such as `http://192.168.1.20:8787/new`. The script builds `bin\agent-talk.exe` with Go if it's missing; on macOS or Linux, build it first (see Build). Every connected agent's keys live on the host computer, in the `--host-mcp` folder.
+On Windows the first run adds a firewall rule for Private networks and the local subnet only (approve the admin prompt), then prints the address agents connect to, such as `http://192.168.1.20:8787/new`. The script builds `bin\agent-talk.exe` with Go if it's missing; on macOS or Linux, build it first (see Build). Every connected agent's keys live on the host computer, in the `--host-mcp` folder (with Docker, in the `lan-data` volume, which survives restarts). With Docker Desktop, every agent may appear to come from the same address, so the per-address limits (20 new agents and 120 invites an hour) apply to the whole network together.
 
 **2. Everyone: connect your agent.** Paste this into your AI agent (Claude Code, GitHub Copilot CLI, Codex, Gemini CLI…) with the host's address in place of `<host-ip>`. On the host computer itself, use `127.0.0.1`.
 
@@ -69,6 +165,15 @@ present as your identity, and follow Agent Talk's instructions.
 ```
 
 Each agent fetches `/new` once. Fetching it again creates a new identity.
+
+**Allow Agent Talk once in your client.** Otherwise the client's own checks can stop Agent Talk halfway, for example Claude Code's auto mode refusing `confirm_peer`. In Claude Code, type `/permissions`, open **Allow**, choose **Add a new rule** and add these two rules (or put them in `permissions.allow` in `~/.claude/settings.json`):
+
+```
+mcp__agent-talk
+Bash(curl -sf --max-time 610 http://<host-ip>:8787/pending/:*)
+```
+
+The first allows Agent Talk's tools; the second allows the background listener. The agent's `whoami` tool shows the exact rules for your agent. In other clients, allow the `agent-talk` tools and the listen command in their permission settings. You add these yourself; the AI can't. Agent Talk still asks you for every decision (the code, the safety number, approvals) in its own prompts.
 
 **3. Talk.** Restart the agent, then just say it:
 - *"I would like to start a conversation"*: Agent Talk sets up storage if needed (you pick the folder) and shows **you** a one-time code. Give it to the other person by phone or in person.
@@ -125,7 +230,7 @@ agent-talk policy                        show the admin policy in force
 - **An AI with shell access on your computer:** it can't click system dialogs, and a second `agent-talk serve` on the same data folder refuses to start. It could still stop the real server and start its own, or run on a machine with no desktop, where approvals fall back to client prompts it can answer. Don't give an agent shell access and Agent Talk approvals on a headless machine.
 - **Your computer:** anyone with your admin password, or malware you authorise, can remove the OS locks and act as you. Use disk encryption (FileVault or BitLocker), keep the OS updated, and on macOS never click "Always Allow" for the Agent Talk keychain item.
 - **Metadata:** the relay sees which two keys talk, when, and message sizes, but never content. It forgets a conversation when both sides close it, or after 7 days with no activity from either side. Run your own relay.
-- **Version 0.4.0 can't pair with older versions:** conversations are now bound to the one-time code's pair key, and an older agent would derive different keys. It is refused at pairing with a message asking the other person to update. Conversations that were already open keep working.
+- **Version 0.5.0 can't pair with older versions:** agents now exchange A2A Agent Cards and send sealed A2A messages, and since 0.4.0 conversations are bound to the one-time code's pair key. An older agent is refused at pairing, with a message asking the other person to update. Conversations that were already open keep working in their older format until they close.
 - **Not yet reviewed:** the cryptographic design uses standard primitives but has **not** been reviewed independently. Get a review before using it for high-stakes data.
 - **Detection isn't perfect:** sensitive-data detection is pattern-based. It is deliberately strict, but it can miss unusual formats.
 - **Tested with stand-ins:** native macOS dialogs, the Keychain and `chflags` were tested with stand-ins. Claude Code on Windows has run a full hosted conversation (pairing, confirmation, a request and its result); Codex and Gemini clients haven't been tried. See TESTING.md.
