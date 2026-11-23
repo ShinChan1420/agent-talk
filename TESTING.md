@@ -75,16 +75,18 @@ go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuz
 
 `TestRealProcesses` builds the binary with `-tags agenttalk_nodesktop` so it never opens dialogs on the machine running the tests.
 
-**Fuzzing** (20 s each; executions are approximate):
+**Fuzzing** (60 s each on a Mac, 2026-11-24; executions are approximate):
 
 | Fuzzer | Executions |
 |---|---|
-| `FuzzParseInviteCode` | 328k |
-| `FuzzVerifyRequest` | 292k |
-| `FuzzOpenSealed` | 167k |
-| `FuzzRedact` | 75k |
-| `FuzzRelayHandler` | 44k |
-| `FuzzRecordFile` | 17k |
+| `FuzzOpenSealed` | 6.9M |
+| `FuzzA2APayload` (new: accepted A2A messages round-trip exactly) | 6.9M |
+| `FuzzA2AToken` (new: fuzzed tokens never verify) | 6.0M |
+| `FuzzParseInviteCode` | 5.7M |
+| `FuzzVerifyRequest` | 4.1M |
+| `FuzzRelayHandler` | 2.7M |
+| `FuzzRedact` | 539k |
+| `FuzzRecordFile` | 60k |
 
 No crashes and no property violations. Redaction is idempotent and leaves nothing detectable; forged auth headers are never accepted; random record files never verify.
 
@@ -116,5 +118,5 @@ No crashes and no property violations. Redaction is idempotent and leaves nothin
 - **Real desktop dialogs on Windows and Linux:** the PowerShell, `zenity` and `kdialog` paths are covered by unit tests only; the Windows-only PowerShell test runs in CI on Windows.
 - **Real macOS dialogs, Keychain and `chflags`:** tested only with stand-ins. Run `agent-talk storage setup`, `agent-talk identity move-to-keychain` and one full conversation on your Mac.
 - **Real MCP clients:** Claude Code and GitHub Copilot CLI have paired and talked through chat.agent-talk.dev (this found the Cloudflare 524 on idle MCP streams, now fixed). Codex and Gemini CLI were not exercised; the automated tests use the official Go MCP client.
-- **Dependency vulnerability scan:** `govulncheck` couldn't reach its database from the sandbox. Run `govulncheck ./...` locally.
+- **Dependency vulnerability scan:** done on 2026-11-24 with `govulncheck` v1.1.4. It found 40 reachable vulnerabilities (38 in the Go 1.24.7 standard library, 2 in go-sdk v1.4.0); after moving to Go 1.26.11 and go-sdk v1.4.1 it reports 0 reachable.
 - **Independent review:** no outside cryptography or security review has been done.
