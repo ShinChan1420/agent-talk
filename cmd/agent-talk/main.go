@@ -260,21 +260,29 @@ func withAgent(args []string, f func(*core.Agent, []string) error) error {
 	return f(a, rest)
 }
 
-// reorder lets flags appear after positional args.
+// agentFlags are withAgent's flags; boolean ones take no value.
+var agentFlags = map[string]bool{"config": false, "data-dir": false, "relay": false, "verify": true}
+
+// reorder lets flags appear after positional args. Only the known flags are
+// moved: anything else, such as a conversation id that happens to start
+// with "-" (base64url ids can), stays a positional argument, and "--" keeps
+// the flag parser from reading it as a flag.
 func reorder(args []string) []string {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
-		if strings.HasPrefix(args[i], "-") {
-			flags = append(flags, args[i])
-			if !strings.Contains(args[i], "=") && args[i] != "--verify" && i+1 < len(args) {
-				flags = append(flags, args[i+1])
-				i++
-			}
-		} else {
+		name, _, hasValue := strings.Cut(strings.TrimLeft(args[i], "-"), "=")
+		boolFlag, known := agentFlags[name]
+		if !strings.HasPrefix(args[i], "-") || !known {
 			pos = append(pos, args[i])
+			continue
+		}
+		flags = append(flags, args[i])
+		if !hasValue && !boolFlag && i+1 < len(args) {
+			flags = append(flags, args[i+1])
+			i++
 		}
 	}
-	return append(flags, pos...)
+	return append(append(flags, "--"), pos...)
 }
 
 func cmdInit(args []string) error {
