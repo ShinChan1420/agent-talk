@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Hard-coded privacy rule (not configurable):
@@ -41,6 +43,9 @@ var prefilter = map[string][]string{
 	"tax_file_number": {"tfn", "tax", "abn"}, "id_document": {"passport", "licen", "medicare", "national", "social"},
 	"date_of_birth": {"dob", "d.o.b", "birth", "born"}, "bank_account": {"bsb", "account", "acct", "iban"},
 	"home_address": {"address", "live"},
+	"access_token": {"glpat-", "npm_", "pypi-", "hf_", "sg.", "dop_v1_", "shpat_", "shpca_", "shppa_", "shpss_", "age-secret-key", "putty-user-key", "sk"},
+	"bot_token":    {":"}, "connection_string": {"accountkey", "sharedaccess"},
+	"labelled_secret": {"key", "token", "secret", "pass", "pwd", "credential", "auth"},
 }
 
 func ruleMayMatch(label, lower string, nDigits int) bool {
@@ -72,6 +77,13 @@ var sensitiveRules = []sensitiveRule{
 	{"credential", "jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`), nil},
 	{"credential", "bearer_token", regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._\-~+/]{16,}=*`), nil},
 	{"credential", "url_credentials", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]+:[^\s@/]+@[^\s]+`), nil},
+	// more vendor token formats (as in gitleaks)
+	{"credential", "access_token", regexp.MustCompile(`\bglpat-[0-9A-Za-z_\-]{20,}|\bnpm_[A-Za-z0-9]{36}\b|\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}|\bhf_[A-Za-z]{34}\b|\bSG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}\b|\bSK[0-9a-fA-F]{32}\b|\bdop_v1_[a-f0-9]{64}\b|\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b|AGE-SECRET-KEY-1[0-9A-Z]{58}|PuTTY-User-Key-File-\d`), nil},
+	{"credential", "bot_token", regexp.MustCompile(`\b\d{8,10}:AA[A-Za-z0-9_\-]{33}\b`), nil},
+	{"credential", "connection_string", regexp.MustCompile(`(?i)\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=[A-Za-z0-9+/%=]{20,}`), nil},
+	// a key/token/secret-named field whose value looks random, in code,
+	// JSON, env files or headers: "api_key": "…", MY_TOKEN=…, X-Api-Key: …
+	{"credential", "labelled_secret", regexp.MustCompile(`(?i)[\w.\-]*(?:key|token|secret|passw(?:or)?d|pwd|credential|auth)[\w.\-]*["']?\s*(?:[:=]|=>|->)\s*["']?[A-Za-z0-9+/_\-.=~]{16,}`), randomLooking},
 	{"credential", "password", regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|passcode|passphrase|pin|secret|api[_\- ]?key|access[_\- ]?token|auth[_\- ]?token|client[_\- ]?secret|private[_\- ]?key|seed phrase|recovery phrase|2fa code|otp)\b\s*(?:is|was|=|:|->)\s*["'` + "`" + `]?[^\s"'` + "`" + `]{3,}`), nil},
 	// personal information
 	{"personal", "email", regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`), nil},
@@ -83,6 +95,34 @@ var sensitiveRules = []sensitiveRule{
 	{"personal", "date_of_birth", regexp.MustCompile(`(?i)\b(?:dob|d\.o\.b\.|date of birth|birthday|born on)\b\s*[:=]?\s*(?:\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})`), nil},
 	{"personal", "bank_account", regexp.MustCompile(`(?i)\b(?:bsb\b\D{0,5}\d{3}-?\d{3}|(?:account|acct)\s*(?:no\.?|number|#)\s*[:=]?\s*\d{6,12}|iban\s*[:=]?\s*[A-Z]{2}\d{2}[A-Z0-9 ]{11,32})`), nil},
 	{"personal", "home_address", regexp.MustCompile(`(?i)\b(?:home address|my address|residential address|lives at|i live at)\b\s*(?:is)?\s*[:=]?\s*[^\n]{5,80}`), nil},
+}
+
+// randomLooking accepts a labelled value only if it looks like a generated
+// secret: 16+ characters with letters and digits and high entropy. Names
+// (tokenizer = BertTokenizerFast), small numbers (max_tokens: 4096) and
+// words don't qualify.
+func randomLooking(m string) bool {
+	i := strings.LastIndexAny(m, ":=>")
+	v := strings.Trim(m[i+1:], " \t\"'")
+	if len(v) < 16 {
+		return false
+	}
+	var letters, nums bool
+	freq := map[rune]float64{}
+	for _, r := range v {
+		freq[r]++
+		letters = letters || unicode.IsLetter(r)
+		nums = nums || unicode.IsDigit(r)
+	}
+	if !letters || !nums {
+		return false
+	}
+	h := 0.0
+	for _, c := range freq {
+		p := c / float64(len(v))
+		h -= p * math.Log2(p)
+	}
+	return h >= 3.5
 }
 
 func luhnOK(s string) bool {
