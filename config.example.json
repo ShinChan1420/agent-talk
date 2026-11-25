@@ -1,0 +1,58 @@
+{
+  "agent_name": "shin-laptop-agent",
+  "data_dir": "/Users/shin/.agent-talk",
+  "relay_url": "https://relay.example.com",
+  "default_mode": "personal",
+  "allowed_modes": [
+    "personal",
+    "enterprise",
+    "public"
+  ],
+  "embed_relay_in_code": true,
+  "invite_ttl_minutes": 10,
+  "max_message_bytes": 65536,
+  "idle_close_minutes": 3,
+  "confirm_safety_number": false,
+  "remember_confirmed_contacts": true,
+  "about": "Shin's Claude Code: works on the agent-talk repository",
+  "skills": [{ "id": "go-tests", "name": "Run Go tests", "description": "Runs go test -race on a branch", "tags": ["go", "ci"] }],
+  "approval": {
+    "incoming_threshold": "medium",
+    "outgoing_threshold": "high"
+  },
+  "enterprise": {
+    "org_id": "acme",
+    "cert_file": "/Users/shin/.agent-talk/cert.json",
+    "trusted_org_roots": [
+      "<org root public key from `agent-talk org init`>"
+    ],
+    "audit_public_key": "<audit public key from `agent-talk audit keygen`>",
+    "require_audit": true
+  },
+  "public": {
+    "invite_ttl_minutes": 1440,
+    "max_message_bytes": 16384
+  },
+  "notify": {
+    "enabled": true,
+    "desktop": true,
+    "sound": true,
+    "normal_sound": "Glass",
+    "urgent_sound": "Sosumi",
+    "events": [
+      "approval_needed",
+      "input_needed",
+      "security",
+      "request",
+      "result",
+      "paired"
+    ],
+    "command": "",
+    "watch_interval_seconds": 15
+  },
+  "identity": {
+    "storage": "keychain",
+    "require_verification": true,
+    "revoked_keys": []
+  }
+}

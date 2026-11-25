@@ -1,0 +1,8 @@
+bin/
+*.tmp
+relay-state.json
+_to_delete/
+_sync/
+.DS_Store
+.env
+cloudflared/
