@@ -187,8 +187,11 @@ func TestRealProcesses(t *testing.T) {
 			t.Fatalf("cli verify: %v %s", err, out)
 		}
 		out, _ = s.cli("transcript", room)
-		if !strings.Contains(out, "finalized") || strings.Contains(out, "Corr3ct") {
+		if !strings.Contains(out, "finalized") || strings.Contains(out, "Corr3ct") || strings.Contains(out, "* security") {
 			t.Fatalf("cli transcript: %s", out)
+		}
+		if s == bob && !strings.Contains(out, "* alignment_ok") {
+			t.Fatalf("bob did not confirm alice's final record cross-check: %s", out)
 		}
 	}
 
@@ -226,6 +229,7 @@ func buildAgentTalk(t *testing.T, srcDir, out string) string {
 	}
 	build := exec.Command("go", "build", "-buildvcs=false", "-tags", "agenttalk_nodesktop", "-o", out, ".")
 	build.Dir = srcDir
+	build.Env = append(os.Environ(), "GOWORK=off") // build each tree on its own module, not a developer's workspace
 	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", srcDir, err, b)
 	}

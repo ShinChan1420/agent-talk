@@ -122,8 +122,16 @@ func TestMixedVersionPairing(t *testing.T) {
 				if out, err := s.cli("transcript", room, "--verify"); err != nil || !strings.Contains(out, "intact") {
 					t.Fatalf("%s: record not intact after a mixed-version conversation: %v %s", s.dir, err, out)
 				}
-				if out, _ := s.cli("transcript", room); !strings.Contains(out, "finalized") {
-					t.Fatalf("%s: record not sealed, so the close did not reach this side: %s", s.dir, out)
+				out, err := s.cli("transcript", room)
+				if err != nil || !strings.Contains(out, "finalized") {
+					t.Fatalf("%s: record not sealed, so the close did not reach this side: %v %s", s.dir, err, out)
+				}
+				if strings.Contains(out, "* security") {
+					t.Fatalf("%s: security event in a mixed-version conversation: %s", s.dir, out)
+				}
+				// The joiner receives the host's final record cross-check; it must have matched.
+				if s == joiner && !strings.Contains(out, "* alignment_ok") {
+					t.Fatalf("the final record cross-check across versions did not pass: %s", out)
 				}
 			}
 		})
