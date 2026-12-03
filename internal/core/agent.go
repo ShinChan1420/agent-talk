@@ -1325,6 +1325,9 @@ func guidanceFor(in *Incoming) string {
 // received: it is dropped without decrypting it or moving the ratchet.
 var errDuplicate = errors.New("identical copy of a message already received")
 
+// maxSeqGap bounds both a sequence jump and how far back duplicates are recognised.
+const maxSeqGap = 1000
+
 // processMessage verifies and decrypts one relay message. Caller holds mu.
 func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, error) {
 	if m.Sender != c.PeerSignPK {
@@ -1381,7 +1384,7 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 		mk, recvCK = ChainStep(recvCK)
 		recvSeq++
 	case m.Seq > recvSeq:
-		if m.Seq-recvSeq > 1000 {
+		if m.Seq-recvSeq > maxSeqGap {
 			return nil, errors.New("sequence number jumped too far")
 		}
 		gap = fmt.Sprintf("%d message(s) before this one have not arrived yet", m.Seq-recvSeq)
@@ -1434,6 +1437,10 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 		c.Seen = map[string]string{}
 	}
 	c.Seen[key] = digest
+	// Bounded like the gap limit; an older copy falls back to the replay rejection.
+	if m.Seq >= maxSeqGap {
+		delete(c.Seen, strconv.FormatUint(m.Seq-maxSeqGap, 10))
+	}
 	if env.Kind == KindConfirm {
 		return a.receiveConfirm(c, &env, m)
 	}
@@ -1683,7 +1690,7 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 		}
 		a.mu.Lock()
 		cur, err := a.Store.LoadConversation(c.RoomID)
-		queued := false
+		queued, dups := false, 0
 		if err == nil {
 			for _, m := range mr.Messages {
 				if m.Index <= cur.Cursor {
@@ -1695,8 +1702,7 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 				}
 				in, err := a.processMessage(cur, m)
 				if errors.Is(err, errDuplicate) {
-					// Not activity: a relay re-serving old frames must not keep the conversation alive.
-					a.record(cur, Record{Event: "duplicate_dropped", Seq: m.Seq, Note: fmt.Sprintf("message #%d is an identical copy of one already received; ignored", m.Index)})
+					dups++ // not activity: a relay re-serving old frames must not keep the conversation alive
 					continue
 				}
 				cur.LastActivity = time.Now().UnixMilli()
@@ -1715,6 +1721,9 @@ func (a *Agent) poll(ctx context.Context, conversationID string, waitSec int) {
 					cur.Inbox = append(cur.Inbox, box)
 					queued = true
 				}
+			}
+			if dups > 0 {
+				a.record(cur, Record{Event: "duplicate_dropped", Note: fmt.Sprintf("%d identical copies of messages already received were delivered again and ignored", dups)})
 			}
 			if mr.Closed && cur.Status != "closed" {
 				cur.Status = "closed"

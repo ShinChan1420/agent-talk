@@ -10,12 +10,34 @@ import (
 	"github.com/ShinChan1420/agent-talk/internal/core"
 )
 
-// serveExtra makes the relay's message responses for room also carry extra
-// (when not already there), playing a relay that re-serves or injects frames.
-func serveExtra(e *env, room string, extra func() *core.StoredMessage) {
+func isMessagesGet(r *http.Request, room string) bool {
+	return r.Method == "GET" && strings.Contains(r.URL.Path, room) && strings.HasSuffix(r.URL.Path, "/messages")
+}
+
+// captureFrom plays a relay that remembers the first frame sender posted in
+// room; the returned func gives it (nil until seen).
+func captureFrom(e *env, room string, sender *core.Agent) func() *core.StoredMessage {
+	var got *core.StoredMessage
 	e.hook.set(func(r *http.Request, status int, body []byte) []byte {
-		m := extra()
-		if r.Method != "GET" || !strings.Contains(r.URL.Path, room) || !strings.HasSuffix(r.URL.Path, "/messages") || m == nil {
+		if got == nil && isMessagesGet(r, room) {
+			var mr core.MessagesResponse
+			json.Unmarshal(body, &mr)
+			for _, m := range mr.Messages {
+				if m.Sender == core.B64(sender.ID.SignPK) {
+					got = &m
+					break
+				}
+			}
+		}
+		return body
+	})
+	return func() *core.StoredMessage { return got }
+}
+
+// serveExtra plays a relay that also serves m in room (when not already there).
+func serveExtra(e *env, room string, m core.StoredMessage) {
+	e.hook.set(func(r *http.Request, status int, body []byte) []byte {
+		if !isMessagesGet(r, room) {
 			return body
 		}
 		var mr core.MessagesResponse
@@ -25,7 +47,7 @@ func serveExtra(e *env, room string, extra func() *core.StoredMessage) {
 				return body
 			}
 		}
-		mr.Messages = append(mr.Messages, *m)
+		mr.Messages = append(mr.Messages, m)
 		b, _ := json.Marshal(mr)
 		return b
 	})
@@ -38,28 +60,16 @@ func TestRefetchAfterCrashIsHarmless(t *testing.T) {
 	e := newEnv(t)
 	carol, dave := e.agent("carol"), e.agent("dave")
 	room, _ := pair(t, carol, dave, core.ModePersonal)
-	var genuine *core.StoredMessage
-	e.hook.set(func(r *http.Request, status int, body []byte) []byte {
-		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/messages") && genuine == nil {
-			var mr core.MessagesResponse
-			json.Unmarshal(body, &mr)
-			for _, m := range mr.Messages {
-				if m.Sender == core.B64(carol.ID.SignPK) {
-					genuine = &m
-				}
-			}
-		}
-		return body
-	})
+	captured := captureFrom(e, room, carol)
 	snapshot := must(dave.Store.LoadConversation(room))
 	must(carol.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: "survives a crash"}))
-	if res := must(dave.Check(ctx, room, 0)); len(res.Messages) != 1 || genuine == nil {
+	if res := must(dave.Check(ctx, room, 0)); len(res.Messages) != 1 || captured() == nil {
 		t.Fatalf("setup: expected the message: %+v", res)
 	}
 	if err := dave.Store.SaveConversation(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	serveExtra(e, room, func() *core.StoredMessage { return genuine })
+	serveExtra(e, room, *captured())
 	must(dave.Check(ctx, room, 0))
 	e.hook.set(nil)
 	if c := must(dave.Store.LoadConversation(room)); c.Status != "active" {
@@ -83,21 +93,10 @@ func TestReplayAndTamperStillClose(t *testing.T) {
 		e := newEnv(t)
 		carol, dave := e.agent("carol"), e.agent("dave")
 		room, _ := pair(t, carol, dave, core.ModePersonal)
-		var genuine *core.StoredMessage
-		e.hook.set(func(r *http.Request, status int, body []byte) []byte {
-			if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/messages") && genuine == nil {
-				var mr core.MessagesResponse
-				json.Unmarshal(body, &mr)
-				for _, m := range mr.Messages {
-					if m.Sender == core.B64(carol.ID.SignPK) {
-						genuine = &m
-					}
-				}
-			}
-			return body
-		})
+		captured := captureFrom(e, room, carol)
 		must(carol.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: "the real one"}))
 		must(dave.Check(ctx, room, 0))
+		genuine := captured()
 		if genuine == nil {
 			t.Fatal("setup: no frame captured")
 		}
@@ -109,7 +108,7 @@ func TestReplayAndTamperStillClose(t *testing.T) {
 		forged.Nonce, forged.CT = core.B64(core.RandomBytes(12)), core.B64(core.RandomBytes(len(genuine.CT)))
 		forged.Sig = core.B64(ed25519.Sign(carol.ID.SignSK, core.MessageSigBytes(room, forged.Sender, forged.Seq, forged.Nonce, forged.CT)))
 		forged.Auth = core.MakeA2AToken(carol.ID.SignSK, cc.PeerSignPK, room, &core.MessagePost{Seq: forged.Seq, Nonce: forged.Nonce, CT: forged.CT}, codeKey)
-		serveExtra(e, room, func() *core.StoredMessage { return &forged })
+		serveExtra(e, room, forged)
 		res := must(dave.Check(ctx, room, 0))
 		e.hook.set(nil)
 		if len(res.Messages) != 0 || !strings.Contains(strings.Join(res.Warnings, " "), "reused a sequence number") {
@@ -125,27 +124,16 @@ func TestReplayAndTamperStillClose(t *testing.T) {
 		carol, dave, frank := e.agent("carol"), e.agent("dave"), e.agent("frank")
 		room, _ := pair(t, carol, dave, core.ModePersonal)
 		other, _ := pair(t, carol, frank, core.ModePersonal)
-		var foreign *core.StoredMessage
-		e.hook.set(func(r *http.Request, status int, body []byte) []byte {
-			if r.Method == "GET" && strings.Contains(r.URL.Path, other) && strings.HasSuffix(r.URL.Path, "/messages") && foreign == nil {
-				var mr core.MessagesResponse
-				json.Unmarshal(body, &mr)
-				for _, m := range mr.Messages {
-					if m.Sender == core.B64(carol.ID.SignPK) {
-						foreign = &m
-					}
-				}
-			}
-			return body
-		})
+		captured := captureFrom(e, other, carol)
 		must(carol.Send(ctx, nil, core.SendInput{ConversationID: other, Kind: core.KindNote, Body: "for frank only"}))
 		must(frank.Check(ctx, other, 0))
+		foreign := captured()
 		if foreign == nil {
 			t.Fatal("setup: no frame captured")
 		}
 		moved := *foreign
 		moved.Index += 1000
-		serveExtra(e, room, func() *core.StoredMessage { return &moved })
+		serveExtra(e, room, moved)
 		res := must(dave.Check(ctx, room, 0))
 		e.hook.set(nil)
 		if len(res.Messages) != 0 {

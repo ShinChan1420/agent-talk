@@ -414,28 +414,15 @@ func TestTamperReplayAndOutsiders(t *testing.T) {
 	// conversation still open. Conflicting replays are in retransmit_test.go.
 	carol, dave := e.agent("carol"), e.agent("dave")
 	room2, _ := pair(t, carol, dave, core.ModePersonal)
-	var captured core.StoredMessage
-	e.hook.set(func(r *http.Request, status int, body []byte) []byte {
-		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/messages") {
-			var mr core.MessagesResponse
-			json.Unmarshal(body, &mr)
-			if len(mr.Messages) > 0 && captured.CT == "" {
-				captured = mr.Messages[len(mr.Messages)-1]
-			} else if captured.CT != "" {
-				dup := captured
-				dup.Index = 1_000_000
-				mr.Messages = append(mr.Messages, dup)
-			}
-			b, _ := json.Marshal(mr)
-			return b
-		}
-		return body
-	})
+	captured := captureFrom(e, room2, carol)
 	must(carol.Send(ctx, nil, core.SendInput{ConversationID: room2, Kind: core.KindNote, Body: "hello two"}))
 	res = must(dave.Check(ctx, room2, 0))
-	if len(res.Messages) != 1 || res.Messages[0].Body != "hello two" {
+	if len(res.Messages) != 1 || res.Messages[0].Body != "hello two" || captured() == nil {
 		t.Fatalf("expected the genuine message: %+v", res)
 	}
+	dup := *captured()
+	dup.Index = 1_000_000
+	serveExtra(e, room2, dup)
 	before := must(dave.Store.LoadConversation(room2))
 	res = must(dave.Check(ctx, room2, 0))
 	e.hook.set(nil)
@@ -446,7 +433,7 @@ func TestTamperReplayAndOutsiders(t *testing.T) {
 	if after.Status != "active" || after.RecvCK != before.RecvCK || after.RecvSeq != before.RecvSeq || len(after.Skipped) != len(before.Skipped) {
 		t.Fatalf("retransmission changed the conversation: status %s, seq %d -> %d", after.Status, before.RecvSeq, after.RecvSeq)
 	}
-	if !strings.Contains(transcriptText(t, dave, room2), "identical copy") {
+	if !strings.Contains(transcriptText(t, dave, room2), "identical copies") {
 		t.Fatal("dropped retransmission left no record line")
 	}
 	// The fake index moved dave's fetch cursor, so prove the session still works in the other direction.
