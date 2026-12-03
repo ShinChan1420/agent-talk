@@ -37,8 +37,8 @@ var hostedID = regexp.MustCompile(`^[0-9a-f]{32}([0-9a-f]{16})?$`)
 // create, so nobody can fill the host's disk or goroutines with agents.
 var NewAgentsPerHour = 20
 
-// ListenerWait is how long /pending/<token>/wait holds the listener's request
-// when nothing arrives. The listen command's --max-time is 10 s longer.
+// ListenerWait is how long /pending/<token>/wait holds a notifier's request
+// when nothing arrives.
 var ListenerWait = 10 * time.Minute
 
 // safeHost guards the Host header: it ends up inside a shell command the agent runs.
@@ -53,8 +53,9 @@ type hosted struct {
 // Host serves Agent Talk over MCP Streamable HTTP, so agents connect by URL
 // with nothing installed. GET /new hands out a fresh URL /mcp/<id>; each id
 // is one agent whose keys and records live in root/<id> on THIS machine.
-// GET /pending/<token>?wait=55 lets that agent's background listener wait
-// until anything is waiting; the token is a keyed hash of the id, so tool
+// GET /pending/<token>?wait=55 lets a notifier run by that agent's human wait
+// until anything is waiting (agents never use it: they read only when their
+// user asks); the token is a keyed hash of the id, so tool
 // output never shows the id that authorises /mcp/.
 func Host(ctx context.Context, root, relayURL string) http.Handler {
 	return HostWith(ctx, root, relayURL, HostOptions{})
@@ -176,7 +177,7 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 	}, &mcp.StreamableHTTPOptions{SessionTimeout: SessionIdle})))
 	mux.HandleFunc("/pending/", func(w http.ResponseWriter, r *http.Request) {
 		// /pending/<token>       counts what is waiting (?wait=N, max 55, long-polls)
-		// /pending/<token>/wait  the listener: holds until something is waiting, up to 10 min
+		// /pending/<token>/wait  holds until something is waiting, up to 10 min (human notifiers)
 		tok, mode, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/pending/"), "/")
 		if mode != "" && mode != "wait" {
 			http.Error(w, "unknown agent", http.StatusNotFound)
@@ -196,8 +197,8 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		// Holding the request until something is queued lets the agent's
-		// listener wake at once instead of polling every few seconds.
+		// Holding the request until something is queued lets a notifier react
+		// at once instead of polling every few seconds.
 		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
 		d := time.Duration(max(0, min(wait, 55))) * time.Second
 		if mode == "wait" {
@@ -230,9 +231,6 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 			}
 		} else {
 			n = h.a.WaitPending(r.Context(), d)
-		}
-		if !h.notice.Load() {
-			n++ // wake the listener so the agent reads the update notice
 		}
 		fmt.Fprintf(w, `{"pending":%d}`, n)
 	})

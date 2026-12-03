@@ -33,6 +33,7 @@ func TestA2APayloadForRequestAndResult(t *testing.T) {
 		t.Fatalf("structured data not delivered: %+v", in.Data)
 	}
 
+	accept(t, alice, room, req.MessageID)
 	must(alice.Send(ctx, &yesApprover{}, core.SendInput{ConversationID: room, Kind: core.KindResult, Body: "Release 2 fixes login and speeds up search.", InReplyTo: req.MessageID,
 		Report: &core.ResultReport{Status: core.ReportDone, CriteriaCheck: []core.CriterionCheck{{Criterion: "1", Met: true, Evidence: "9 words"}}}}))
 	res := must(bob.Check(ctx, room, 2*time.Second)).Messages[0]

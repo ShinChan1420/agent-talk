@@ -377,6 +377,7 @@ type RequestState struct {
 	Criteria  []string `json:"criteria,omitempty"`
 	ReplyTo   string   `json:"reply_to,omitempty"`
 	Kind      string   `json:"kind,omitempty"`
+	Hash      string   `json:"hash,omitempty"` // incoming request content as received, bound into the acceptance
 }
 
 // Request statuses.
@@ -495,6 +496,9 @@ type Decision struct {
 	Decision string `json:"decision"` // approved | declined
 	By       string `json:"by"`       // human | agent (agent may only decline)
 	Reason   string `json:"reason,omitempty"`
+	// RequestHash and DecidedAt record exactly what was accepted, and when.
+	RequestHash string `json:"request_hash,omitempty"`
+	DecidedAt   string `json:"decided_at,omitempty"`
 }
 
 type Record struct {

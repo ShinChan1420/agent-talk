@@ -59,9 +59,9 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	}
 	a, aPending := connect()
 	b, _ := connect()
-	// After a (re)deploy, each agent's listener wakes once so it reads the update notice.
-	if p := pending(aPending); p != `{"pending":1}` {
-		t.Fatalf("update notice should wake the listener: %s", p)
+	// After a (re)deploy the update notice waits for the agent's next tool call; it never wakes anything.
+	if p := pending(aPending); p != `{"pending":0}` {
+		t.Fatalf("update notice must not bump the human-facing count: %s", p)
 	}
 	if out := a.mustCall("whoami", map[string]any{}); !strings.Contains(out, "AGENT TALK WAS UPDATED") {
 		t.Fatalf("no update notice: %s", out)
@@ -70,37 +70,37 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	if strings.Contains(out0, "AGENT TALK WAS UPDATED") {
 		t.Fatal("update notice repeated")
 	}
-	// First-time setup: whoami gives the client rules that allow the tools and
-	// this exact listen command, so the client's checks never block midway.
+	// First-time setup: whoami gives one client rule for the tools, no listener,
+	// and the inbox check URL for the human's own notifier.
 	var who struct {
-		Listen string `json:"listen"`
-		Setup  struct {
+		Setup struct {
 			Rules []string `json:"claude_code_allow_rules"`
 		} `json:"client_setup"`
+		Inbox struct {
+			URL string `json:"url"`
+		} `json:"inbox_check_url"`
 	}
 	json.Unmarshal([]byte(out0), &who)
-	if len(who.Setup.Rules) != 2 || who.Setup.Rules[0] != "mcp__agent-talk" {
+	if len(who.Setup.Rules) != 1 || who.Setup.Rules[0] != "mcp__agent-talk" {
 		t.Fatalf("client setup rules: %v", who.Setup.Rules)
 	}
-	prefix := strings.TrimSuffix(strings.TrimPrefix(who.Setup.Rules[1], "Bash("), ":*)")
-	cmd := "curl -sf --max-time 610 " + aPending + "/wait"
-	if !strings.HasPrefix(cmd, prefix) || !strings.Contains(who.Listen, cmd) || strings.ContainsAny(cmd, "'|;`$") {
-		t.Fatalf("rule %q does not allow the listen command %q", who.Setup.Rules[1], cmd)
+	if who.Inbox.URL != aPending || strings.Contains(out0, "curl -sf") || strings.Contains(out0, "\"listen\"") {
+		t.Fatalf("whoami must give the human an inbox URL and the agent no listener: %s", out0)
 	}
 	out := a.mustCall("establish_conversation", map[string]any{"user_request": "I would like to start a conversation", "your_name": "Shin's Claude"})
 	if a.shown == "" || strings.Contains(out, a.shown) {
 		t.Fatalf("code not shown privately to the human: %s", out)
 	}
-	if !strings.Contains(out, "curl -sf --max-time 610 "+aPending+"/wait") {
-		t.Fatalf("no long-polling background listener for this agent: %s", out)
+	if strings.Contains(out, "curl -sf") || strings.Contains(out, "\"listen\"") || strings.Contains(out, "/pending/") {
+		t.Fatalf("establish_conversation must not hand the agent a listener: %s", out)
 	}
 	if p := pending(aPending); p != `{"pending":0}` {
 		t.Fatalf("nothing sent yet, but %s", p)
 	}
-	// The listener's long poll returns as soon as the join arrives, not on a timer.
+	// A human notifier's long poll returns as soon as the join arrives, not on a timer.
 	waited := make(chan string, 1)
 	t0 := time.Now()
-	go func() { waited <- pending(aPending + "/wait") }() // the listener command's URL
+	go func() { waited <- pending(aPending + "/wait") }()
 	time.Sleep(200 * time.Millisecond)
 	b.joinWith = a.shown
 	b.mustCall("establish_conversation", map[string]any{"user_request": "I would like to join a conversation", "your_name": "Alex's Codex", "wait_seconds": 1})
@@ -112,13 +112,13 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("long poll did not return when the join arrived")
 	}
-	// The host's background listener sees the join without the agent being prompted.
+	// Background reception sees the join without the agent being prompted.
 	if p := pending(aPending); p == `{"pending":0}` {
-		t.Fatalf("join not visible to the listener: %s", p)
+		t.Fatalf("join not visible to the human-facing count: %s", p)
 	}
 
-	if out := a.mustCall("check_messages", map[string]any{}); !strings.Contains(out, "REQUIRED BACKGROUND LISTENER") {
-		t.Fatalf("open conversation without a listen cue: %s", out)
+	if out := a.mustCall("check_messages", map[string]any{}); strings.Contains(out, "LISTENER") || strings.Contains(out, "\"listen\"") {
+		t.Fatalf("check_messages must not tell the agent to keep listening: %s", out)
 	}
 	if p := pending(aPending); p != `{"pending":0}` {
 		t.Fatalf("check_messages handed everything over, but %s", p)
@@ -344,8 +344,8 @@ func TestHostBehindCloudflare(t *testing.T) {
 		if err == nil {
 			t.Cleanup(func() { cs.Close() })
 			out := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"})).Content[0].(*mcp.TextContent).Text
-			if !strings.Contains(out, "curl -sf --max-time 10 "+public+"/pending/") || !strings.Contains(out, "Bash(curl -sf --max-time 10 "+public+"/pending/:*)") {
-				t.Fatalf("listener or allow rule not on the public URL: %s", out)
+			if !strings.Contains(out, "\"url\": \""+public+"/pending/") || strings.Contains(out, "curl -sf") {
+				t.Fatalf("inbox check URL not on the public URL, or a listener handed to the agent: %s", out)
 			}
 		}
 		return err

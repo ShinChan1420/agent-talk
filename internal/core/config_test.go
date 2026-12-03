@@ -40,3 +40,24 @@ func TestLoadConfigInAppliesPolicyAndKeepsName(t *testing.T) {
 		t.Fatalf("policy not applied: %+v %q", cfg.Approval, cfg.Notify.Command)
 	}
 }
+
+// Older configs that let low-risk requests through still load, but every
+// request now needs the human's acceptance.
+func TestMediumIncomingThresholdIsReadAsLow(t *testing.T) {
+	dir := t.TempDir()
+	old := core.PolicyPath
+	defer func() { core.PolicyPath = old }()
+	core.PolicyPath = filepath.Join(dir, "no-policy.json")
+	b, _ := json.Marshal(map[string]any{"agent_name": "Shin's Claude", "approval": map[string]any{"incoming_threshold": "medium"}})
+	os.WriteFile(filepath.Join(dir, "config.json"), b, 0o600)
+	cfg, err := core.LoadConfigIn(dir, "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatalf("an older config with medium must still load: %v", err)
+	}
+	if cfg.Approval.IncomingThreshold != core.RiskLow {
+		t.Fatalf("incoming threshold %q, want low", cfg.Approval.IncomingThreshold)
+	}
+	if def := core.DefaultConfig(); def.Approval.IncomingThreshold != core.RiskLow {
+		t.Fatalf("default incoming threshold %q, want low", def.Approval.IncomingThreshold)
+	}
+}

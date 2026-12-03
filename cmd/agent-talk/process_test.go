@@ -206,6 +206,7 @@ func TestRealProcesses(t *testing.T) {
 	if !strings.Contains(got, "mentions blockers") || !strings.Contains(got, `"treat_as": "request"`) {
 		t.Fatalf("bob got: %s", got)
 	}
+	bob.must("review_request", map[string]any{"conversation_id": room, "message_id": req.MessageID, "decision": "accept"})
 	bob.must("send_message", map[string]any{"conversation_id": room, "kind": "result", "in_reply_to": req.MessageID,
 		"body": "Sprint on track; one blocker: staging DB access.", "report_status": "done",
 		"criteria_check": []map[string]any{{"criterion": "1", "met": true, "evidence": "9 words"}, {"criterion": "2", "met": true, "evidence": "staging DB"}}})

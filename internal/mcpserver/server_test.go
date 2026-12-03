@@ -305,6 +305,15 @@ func TestMCPFlow(t *testing.T) {
 	if got := host.mustCall("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 2}); !strings.Contains(got, "exactly three colours") {
 		t.Fatalf("spec missing: %s", got)
 	}
+	if out, isErr := host.call("send_message", map[string]any{"conversation_id": room, "kind": "result", "body": "red, green, blue", "in_reply_to": r2.MessageID,
+		"report_status": "done", "criteria_check": []map[string]any{{"criterion": "1", "met": true, "evidence": "3 items"}}}); !isErr || !strings.Contains(out, "not been accepted") {
+		t.Fatalf("result before the human accepted a low-risk request: %s", out)
+	}
+	host.approve = true
+	if out := host.mustCall("review_request", map[string]any{"conversation_id": room, "message_id": r2.MessageID, "decision": "accept"}); !strings.Contains(out, core.StatusApproved) || !strings.Contains(out, "grants no permissions") && !strings.Contains(out, "own permissions") {
+		t.Fatalf("accept: %s", out)
+	}
+	host.approve = false
 	if out, isErr := host.call("send_message", map[string]any{"conversation_id": room, "kind": "result", "body": "red, green", "in_reply_to": r2.MessageID}); !isErr || !strings.Contains(out, "acceptance criteria") {
 		t.Fatalf("result without report allowed: %s", out)
 	}
@@ -346,6 +355,15 @@ func TestInstructionsAreClearAndCompact(t *testing.T) {
 	ins := init.Instructions
 	if len(ins) > 4000 {
 		t.Fatalf("instructions too long for a context window: %d bytes", len(ins))
+	}
+	// Agent Talk never wakes an agent or keeps it busy waiting: no listener, no loop.
+	for _, banned := range []string{"run_in_background", "curl", "KEEP LISTENING", "Never ask your user to make you check", "Do not end your turn"} {
+		if strings.Contains(ins, banned) {
+			t.Errorf("instructions still tell the agent to listen: %q", banned)
+		}
+	}
+	if !strings.Contains(ins, "NO LISTENING") || !strings.Contains(ins, "grants no permissions") {
+		t.Error("instructions must forbid listening and say acceptance grants no permissions")
 	}
 	tools, _ := c.cs.ListTools(context.Background(), nil)
 	mentioned := 0
