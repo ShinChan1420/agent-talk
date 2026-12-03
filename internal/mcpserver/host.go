@@ -37,11 +37,11 @@ var hostedID = regexp.MustCompile(`^[0-9a-f]{32}([0-9a-f]{16})?$`)
 // create, so nobody can fill the host's disk or goroutines with agents.
 var NewAgentsPerHour = 20
 
-// ListenerWait is how long /pending/<token>/wait holds a notifier's request
+// PendingWait is how long /pending/<token>/wait holds a notifier's request
 // when nothing arrives.
-var ListenerWait = 10 * time.Minute
+var PendingWait = 10 * time.Minute
 
-// safeHost guards the Host header: it ends up inside a shell command the agent runs.
+// safeHost guards the Host header: it ends up in URLs handed to the person.
 var safeHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
 
 type hosted struct {
@@ -83,14 +83,14 @@ var publicURL = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
 // ValidPublicURL reports whether s is a usable --public-url (scheme and host only).
 func ValidPublicURL(s string) bool { return publicURL.MatchString(s) }
 
-// ListenerHeartbeat: while a listener waits, a space is sent this often, so
+// PendingHeartbeat: while /pending/.../wait holds a request, a space is sent this often, so
 // proxies that drop silent responses (Cloudflare after 100 s) keep it open.
-var ListenerHeartbeat = 25 * time.Second
+var PendingHeartbeat = 25 * time.Second
 
 func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.Handler {
 	// The address agents reach this host at. Behind a proxy it is fixed;
 	// otherwise it is taken from the Host header, which must be plain (it
-	// ends up inside a shell command the agent runs).
+	// ends up in URLs handed to the person).
 	base := func(r *http.Request) (string, bool) {
 		if opt.PublicURL != "" {
 			return opt.PublicURL, true
@@ -101,7 +101,7 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 		return "http://" + r.Host, true
 	}
 	clientIP := func(r *http.Request) string { return clientAddr(r, opt.TrustCloudflare) }
-	heartbeat, listenerWait := ListenerHeartbeat, ListenerWait // fixed for this host
+	heartbeat, pendingWait := PendingHeartbeat, PendingWait // fixed for this host
 	// Approvals must reach the connecting person through their own client, never this screen.
 	Desktop = nil
 	key := hostKey(root)
@@ -202,7 +202,7 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
 		d := time.Duration(max(0, min(wait, 55))) * time.Second
 		if mode == "wait" {
-			d = listenerWait
+			d = pendingWait
 		}
 		var n int
 		if mode == "wait" {
@@ -390,7 +390,7 @@ func live(s *mcp.Server, ss *mcp.ServerSession) bool {
 	return false
 }
 
-// sseKeepAlive writes an SSE comment (": keepalive") every ListenerHeartbeat
+// sseKeepAlive writes an SSE comment (": keepalive") every PendingHeartbeat
 // on MCP event streams. MCP clients keep a stream open for messages from the
 // server, which can be silent for a long time; proxies such as Cloudflare
 // end a response with no body bytes for 100 s (error 524), and clients then

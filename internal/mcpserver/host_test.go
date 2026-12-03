@@ -126,7 +126,7 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	if resp := must(http.Get(hs.URL + "/pending/not-an-id")); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown id answered %d", resp.StatusCode)
 	}
-	// A forged Host header must never reach the shell command agents run.
+	// A forged Host header must never reach a URL handed to the person.
 	req := must(http.NewRequest("GET", aPending, nil))
 	for _, evil := range []string{"x$(touch pwned)", "x';touch pwned;'", "x`id`"} {
 		r := must(http.NewRequest("GET", hs.URL+"/new", nil))
@@ -309,10 +309,10 @@ func hostCtx(t *testing.T) context.Context {
 // response starts at once and stays alive.
 func TestHostBehindCloudflare(t *testing.T) {
 	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
-	oldHB, oldWait, oldNew := mcpserver.ListenerHeartbeat, mcpserver.ListenerWait, mcpserver.NewAgentsPerHour
-	mcpserver.ListenerHeartbeat, mcpserver.ListenerWait, mcpserver.NewAgentsPerHour = 50*time.Millisecond, 400*time.Millisecond, 1
+	oldHB, oldWait, oldNew := mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour
+	mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = 50*time.Millisecond, 400*time.Millisecond, 1
 	defer func() {
-		mcpserver.ListenerHeartbeat, mcpserver.ListenerWait, mcpserver.NewAgentsPerHour = oldHB, oldWait, oldNew
+		mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = oldHB, oldWait, oldNew
 	}()
 	rs := httptest.NewServer(must(relay.New(relay.Options{})))
 	t.Cleanup(rs.Close)
@@ -416,9 +416,9 @@ func TestHostJoinKey(t *testing.T) {
 // never sees 100 s without bytes; MCP clients ignore them and keep working.
 func TestMCPStreamsKeepAlive(t *testing.T) {
 	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
-	old := mcpserver.ListenerHeartbeat
-	mcpserver.ListenerHeartbeat = 40 * time.Millisecond
-	defer func() { mcpserver.ListenerHeartbeat = old }()
+	old := mcpserver.PendingHeartbeat
+	mcpserver.PendingHeartbeat = 40 * time.Millisecond
+	defer func() { mcpserver.PendingHeartbeat = old }()
 	rs := httptest.NewServer(must(relay.New(relay.Options{})))
 	t.Cleanup(rs.Close)
 	hs := httptest.NewServer(mcpserver.Host(hostCtx(t), t.TempDir(), rs.URL))

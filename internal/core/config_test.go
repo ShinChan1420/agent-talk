@@ -36,14 +36,14 @@ func TestLoadConfigInAppliesPolicyAndKeepsName(t *testing.T) {
 	if cfg.AgentName != "Shin's Claude" || cfg.DataDir != agent || cfg.RelayURL != "https://relay.acme.example" {
 		t.Fatalf("name/folder/relay wrong: %q %q %q", cfg.AgentName, cfg.DataDir, cfg.RelayURL)
 	}
-	if cfg.Policy == nil || cfg.Approval.IncomingThreshold != "low" || cfg.Notify.Command != "" || cfg.RememberConfirmed {
+	if cfg.Policy == nil || cfg.Notify.Command != "" || cfg.RememberConfirmed {
 		t.Fatalf("policy not applied: %+v %q", cfg.Approval, cfg.Notify.Command)
 	}
 }
 
-// Older configs that let low-risk requests through still load, but every
-// request now needs the human's acceptance.
-func TestMediumIncomingThresholdIsReadAsLow(t *testing.T) {
+// Configs from before every request needed acceptance still load; the old
+// incoming_threshold setting is ignored.
+func TestOldIncomingThresholdStillLoads(t *testing.T) {
 	dir := t.TempDir()
 	old := core.PolicyPath
 	defer func() { core.PolicyPath = old }()
@@ -54,10 +54,7 @@ func TestMediumIncomingThresholdIsReadAsLow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("an older config with medium must still load: %v", err)
 	}
-	if cfg.Approval.IncomingThreshold != core.RiskLow {
-		t.Fatalf("incoming threshold %q, want low", cfg.Approval.IncomingThreshold)
-	}
-	if def := core.DefaultConfig(); def.Approval.IncomingThreshold != core.RiskLow {
-		t.Fatalf("default incoming threshold %q, want low", def.Approval.IncomingThreshold)
+	if cfg.AgentName != "Shin's Claude" {
+		t.Fatalf("config not read: %q", cfg.AgentName)
 	}
 }

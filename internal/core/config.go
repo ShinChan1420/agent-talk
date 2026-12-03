@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -55,9 +54,6 @@ type Config struct {
 }
 
 type ApprovalConfig struct {
-	// Kept for older configs: every incoming request needs the human's
-	// acceptance, so only "low" has meaning ("medium" is read as "low").
-	IncomingThreshold string `json:"incoming_threshold"`
 	// Outgoing messages at or above this risk need human approval before
 	// they are sent (catches leaking secrets or asking the peer to do
 	// something dangerous).
@@ -97,7 +93,6 @@ func DefaultConfig() *Config {
 		IdleCloseMinutes:  3,
 		RememberConfirmed: true,
 		Approval: ApprovalConfig{
-			IncomingThreshold: RiskLow,
 			OutgoingThreshold: RiskHigh,
 		},
 		Public:   PublicConfig{MaxJoinsPerInvite: 20, InviteTTLMinutes: 24 * 60, MaxMessageBytes: 16 * 1024},
@@ -167,10 +162,6 @@ func (cfg *Config) finish() (*Config, error) {
 	if !cfg.RelayAllowed(cfg.RelayURL) {
 		return nil, fmt.Errorf("relay %s is not allowed by the admin policy", cfg.RelayURL)
 	}
-	if cfg.Approval.IncomingThreshold != RiskLow {
-		log.Printf("agent-talk: approval.incoming_threshold=%q is no longer used: every incoming request now needs your acceptance", cfg.Approval.IncomingThreshold)
-		cfg.Approval.IncomingThreshold = RiskLow
-	}
 	return cfg, nil
 }
 
@@ -185,10 +176,6 @@ func (c *Config) Validate() error {
 		if !ValidMode(m) {
 			return fmt.Errorf("allowed_modes: unknown mode %q", m)
 		}
-	}
-	// "medium" is still accepted from older configs and treated as "low" (see finish).
-	if c.Approval.IncomingThreshold != RiskLow && c.Approval.IncomingThreshold != RiskMedium {
-		return fmt.Errorf("approval.incoming_threshold must be low (every request needs your acceptance)")
 	}
 	if riskRank(c.Approval.OutgoingThreshold) < 0 {
 		return fmt.Errorf("approval.outgoing_threshold must be low, medium or high")

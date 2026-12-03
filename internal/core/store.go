@@ -377,13 +377,12 @@ type RequestState struct {
 	Criteria  []string `json:"criteria,omitempty"`
 	ReplyTo   string   `json:"reply_to,omitempty"`
 	Kind      string   `json:"kind,omitempty"`
-	Hash      string   `json:"hash,omitempty"` // incoming request content as received, bound into the acceptance
 }
 
 // Request statuses.
 const (
 	StatusNeedsApproval = "needs_human_approval" // incoming, risky: do nothing until a human approves
-	StatusOpen          = "open"                 // incoming, low risk: may proceed under normal client permissions
+	StatusOpen          = "open"                 // legacy: low-risk request saved before every request needed acceptance
 	StatusApproved      = "approved"             // human approved
 	StatusDeclined      = "declined"
 	StatusAnswered      = "answered"      // a result was sent back
@@ -493,11 +492,10 @@ func (s *Store) ListConversations() ([]*Conversation, error) {
 // ---------- transcripts ----------
 
 type Decision struct {
-	Decision string `json:"decision"` // approved | declined
-	By       string `json:"by"`       // human | agent (agent may only decline)
-	Reason   string `json:"reason,omitempty"`
-	// RequestHash and DecidedAt record exactly what was accepted, and when.
-	RequestHash string `json:"request_hash,omitempty"`
+	Decision    string `json:"decision"` // approved | declined
+	By          string `json:"by"`       // human | agent (agent may only decline)
+	Reason      string `json:"reason,omitempty"`
+	RequestHash string `json:"request_hash,omitempty"` // ciphertext hash of the accepted request
 	DecidedAt   string `json:"decided_at,omitempty"`
 }
 
