@@ -50,8 +50,15 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 		t.Cleanup(func() { cs.Close() })
 		c.cs = cs
 		id := url[strings.LastIndex(url, "/")+1:]
-		m := hmac.New(sha256.New, must(os.ReadFile(filepath.Join(root, "host.key"))))
-		m.Write([]byte(id))
+		key := must(os.ReadFile(filepath.Join(root, "host.key")))
+		// The listener URL 1.0.0 gave to agents must no longer answer.
+		old := hmac.New(sha256.New, key)
+		old.Write([]byte(id))
+		if r := must(http.Get(hs.URL + "/pending/" + hex.EncodeToString(old.Sum(nil))[:32])); r.StatusCode != http.StatusNotFound {
+			t.Fatalf("1.0.0 listener URL still answers: %d", r.StatusCode)
+		}
+		m := hmac.New(sha256.New, key)
+		m.Write([]byte("agent-talk/pending/v2|" + id))
 		c.url = url
 		return c, hs.URL + "/pending/" + hex.EncodeToString(m.Sum(nil))[:32]
 	}
@@ -364,9 +371,9 @@ func TestHostBehindCloudflare(t *testing.T) {
 		t.Fatal("the same client address created a second agent within the hour")
 	}
 
-	// The listener: headers at once, keep-alive spaces, then the count.
+	// A notifier's wait: headers at once, keep-alive spaces, then the count.
 	m := hmac.New(sha256.New, must(os.ReadFile(filepath.Join(root, "host.key"))))
-	m.Write([]byte(id))
+	m.Write([]byte("agent-talk/pending/v2|" + id))
 	t0 := time.Now()
 	resp := must(http.Get(hs.URL + "/pending/" + hex.EncodeToString(m.Sum(nil))[:32] + "/wait"))
 	first := time.Since(t0)

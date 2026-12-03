@@ -107,7 +107,8 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 	key := hostKey(root)
 	token := func(id string) string {
 		m := hmac.New(sha256.New, key)
-		m.Write([]byte(id))
+		// v2: URLs that 1.0.0 handed to agents as listeners stop working.
+		m.Write([]byte("agent-talk/pending/v2|" + id))
 		return hex.EncodeToString(m.Sum(nil))[:32]
 	}
 	tag := func(rnd string) string {

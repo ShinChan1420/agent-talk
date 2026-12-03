@@ -242,7 +242,7 @@ Administrators can install a root-owned policy at `/Library/Application Support/
 ```
 agent-talk storage setup|show            records folder
 agent-talk confirm CONV                  confirm the other person's identity (desktop dialog)
-agent-talk pending / approve / decline   requests waiting for you (desktop dialog)
+agent-talk pending / accept / decline    requests waiting for you (desktop dialog; approve also works)
 agent-talk transcript CONV [--verify]    read or verify your private record
 agent-talk contacts [revoke FP]          known identities
 agent-talk identity rotate               new keys after a suspected leak
