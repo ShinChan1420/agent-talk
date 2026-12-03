@@ -106,58 +106,9 @@ func TestRealProcesses(t *testing.T) {
 		t.Skip("builds and runs real processes")
 	}
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "agent-talk")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	build := exec.Command("go", "build", "-tags", "agenttalk_nodesktop", "-o", bin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-
-	// Relay process (or an already-running one, e.g. the Docker container:
-	// AGENT_TALK_TEST_RELAY=http://127.0.0.1:8787).
-	relayURL := os.Getenv("AGENT_TALK_TEST_RELAY")
-	relayState := filepath.Join(tmp, "relay.json")
-	external := relayURL != ""
-	if !external {
-		port := freePort(t)
-		relayURL = fmt.Sprintf("http://127.0.0.1:%d", port)
-		relay := exec.Command(bin, "relay", "--listen", fmt.Sprintf("127.0.0.1:%d", port), "--state", relayState)
-		if err := relay.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer relay.Process.Kill()
-	}
-	for i := 0; ; i++ {
-		if r, err := http.Get(relayURL + "/healthz"); err == nil && r.StatusCode == 200 {
-			break
-		}
-		if i > 100 {
-			t.Fatal("relay did not start")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	start := func(name string) *side {
-		dir := filepath.Join(tmp, name)
-		s := &side{t: t, dir: dir, bin: bin, human: &humanSide{folder: filepath.Join(tmp, name+"-records-parent")}}
-		os.MkdirAll(s.human.folder, 0o700)
-		if out, err := s.cli("init", "--name", name, "--relay", relayURL); err != nil {
-			t.Fatalf("init: %v %s", err, out)
-		}
-		cmd := exec.Command(bin, "serve")
-		cmd.Env = append(os.Environ(), "AGENT_TALK_TEST_NO_OS_LOCK=1", "AGENT_TALK_DATA_DIR="+dir)
-		client := mcp.NewClient(&mcp.Implementation{Name: name + "-client", Version: "1"}, &mcp.ClientOptions{ElicitationHandler: s.human.handle})
-		cs, err := client.Connect(context.Background(), &mcp.CommandTransport{Command: cmd}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { cs.Close() })
-		s.cs = cs
-		return s
-	}
-	alice, bob := start("alice"), start("bob")
+	bin := buildAgentTalk(t, ".", filepath.Join(tmp, "agent-talk"))
+	relayURL, relayState, external := startRelay(t, bin, tmp)
+	alice, bob := startSide(t, bin, tmp, relayURL, "alice"), startSide(t, bin, tmp, relayURL, "bob")
 
 	// 1. Each human chooses a records folder.
 	for _, s := range []*side{alice, bob} {
@@ -237,8 +188,11 @@ func TestRealProcesses(t *testing.T) {
 			t.Fatalf("cli verify: %v %s", err, out)
 		}
 		out, _ = s.cli("transcript", room)
-		if !strings.Contains(out, "finalized") || strings.Contains(out, "Corr3ct") {
+		if !strings.Contains(out, "finalized") || strings.Contains(out, "Corr3ct") || strings.Contains(out, "* security") {
 			t.Fatalf("cli transcript: %s", out)
+		}
+		if s == bob && !strings.Contains(out, "* alignment_ok") {
+			t.Fatalf("bob did not confirm alice's final record cross-check: %s", out)
 		}
 	}
 
@@ -265,6 +219,72 @@ func TestRealProcesses(t *testing.T) {
 	if len(st.Rooms[room].Messages) != 0 {
 		t.Fatalf("relay still holds %d messages", len(st.Rooms[room].Messages))
 	}
+}
+
+// buildAgentTalk builds the agent-talk command from srcDir (the cmd/agent-talk
+// package directory) into out.
+func buildAgentTalk(t *testing.T, srcDir, out string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-tags", "agenttalk_nodesktop", "-o", out, ".")
+	build.Dir = srcDir
+	build.Env = append(os.Environ(), "GOWORK=off") // build each tree on its own module, not a developer's workspace
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %v\n%s", srcDir, err, b)
+	}
+	return out
+}
+
+// startRelay runs a relay process from bin, or uses an already-running one
+// (e.g. the Docker container: AGENT_TALK_TEST_RELAY=http://127.0.0.1:8787).
+func startRelay(t *testing.T, bin, tmp string) (url, statePath string, external bool) {
+	t.Helper()
+	url = os.Getenv("AGENT_TALK_TEST_RELAY")
+	statePath = filepath.Join(tmp, "relay.json")
+	external = url != ""
+	if !external {
+		port := freePort(t)
+		url = fmt.Sprintf("http://127.0.0.1:%d", port)
+		relay := exec.Command(bin, "relay", "--listen", fmt.Sprintf("127.0.0.1:%d", port), "--state", statePath)
+		if err := relay.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { relay.Process.Kill() })
+	}
+	for i := 0; ; i++ {
+		if r, err := http.Get(url + "/healthz"); err == nil && r.StatusCode == 200 {
+			break
+		}
+		if i > 100 {
+			t.Fatal("relay did not start")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return url, statePath, external
+}
+
+// startSide initialises an agent called name and connects an MCP client to
+// its `serve` process (from bin), with a scripted human answering prompts.
+func startSide(t *testing.T, bin, tmp, relayURL, name string) *side {
+	t.Helper()
+	dir := filepath.Join(tmp, name)
+	s := &side{t: t, dir: dir, bin: bin, human: &humanSide{folder: filepath.Join(tmp, name+"-records-parent")}}
+	os.MkdirAll(s.human.folder, 0o700)
+	if out, err := s.cli("init", "--name", name, "--relay", relayURL); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = append(os.Environ(), "AGENT_TALK_TEST_NO_OS_LOCK=1", "AGENT_TALK_DATA_DIR="+dir)
+	client := mcp.NewClient(&mcp.Implementation{Name: name + "-client", Version: "1"}, &mcp.ClientOptions{ElicitationHandler: s.human.handle})
+	cs, err := client.Connect(context.Background(), &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	s.cs = cs
+	return s
 }
 
 // matchDecision plays a human comparing the number on screen with the one read to them.
