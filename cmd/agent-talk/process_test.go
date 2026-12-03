@@ -224,7 +224,7 @@ func buildAgentTalk(t *testing.T, srcDir, out string) string {
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}
-	build := exec.Command("go", "build", "-tags", "agenttalk_nodesktop", "-o", out, ".")
+	build := exec.Command("go", "build", "-buildvcs=false", "-tags", "agenttalk_nodesktop", "-o", out, ".")
 	build.Dir = srcDir
 	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", srcDir, err, b)

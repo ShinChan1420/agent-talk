@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,16 +20,23 @@ import (
 // tree, its index and its worktrees are never touched.
 func buildBaseline(t *testing.T, tmp, ref string) string {
 	t.Helper()
-	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	// A git hook running the tests exports GIT_INDEX_FILE / GIT_DIR; the clone must never use them.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+	git := func(args ...string) *exec.Cmd {
+		cmd := exec.Command("git", args...)
+		cmd.Env = env
+		return cmd
+	}
+	root, err := git("rev-parse", "--show-toplevel").Output()
 	if err != nil {
-		t.Skipf("git not available: %v", err)
+		t.Skipf("not a git checkout, or git not available: %v", err)
 	}
 	src := filepath.Join(tmp, "baseline-src")
 	for _, args := range [][]string{
 		{"clone", "-q", "--no-checkout", strings.TrimSpace(string(root)), src},
 		{"-C", src, "checkout", "-q", ref},
 	} {
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		if out, err := git(args...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s(a shallow clone needs: git fetch --tags)", args, err, out)
 		}
 	}
@@ -64,6 +72,9 @@ func TestMixedVersionPairing(t *testing.T) {
 			var card core.PairEvent
 			json.Unmarshal([]byte(joiner.must("join_conversation", map[string]any{"wait_seconds": 1})), &card)
 			room := card.ConversationID
+			if room == "" {
+				t.Fatal("join_conversation returned no conversation id")
+			}
 			host.must("check_messages", map[string]any{})
 			joiner.must("check_messages", map[string]any{})
 			for _, s := range []*side{host, joiner} {
@@ -90,10 +101,15 @@ func TestMixedVersionPairing(t *testing.T) {
 			}
 			json.Unmarshal([]byte(host.must("send_message", map[string]any{"conversation_id": room, "kind": "request", "body": "Could you list two colours?",
 				"goal": "pick colours", "acceptance_criteria": []string{"exactly two colours"}})), &req)
+			if req.MessageID == "" {
+				t.Fatal("send_message returned no message id")
+			}
 			if got := joiner.must("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 5}); !strings.Contains(got, "exactly two colours") {
 				t.Fatalf("joiner did not get the request: %s", got)
 			}
-			joiner.must("review_request", map[string]any{"conversation_id": room, "message_id": req.MessageID, "decision": "approve"})
+			if out := joiner.must("review_request", map[string]any{"conversation_id": room, "message_id": req.MessageID, "decision": "approve"}); !strings.Contains(out, `"status": "approved"`) {
+				t.Fatalf("the human's acceptance was not recorded: %s", out)
+			}
 			joiner.must("send_message", map[string]any{"conversation_id": room, "kind": "result", "in_reply_to": req.MessageID, "body": "red and blue",
 				"report_status": "done", "criteria_check": []map[string]any{{"criterion": "1", "met": true, "evidence": "2 colours"}}})
 			if got := host.must("check_messages", map[string]any{"conversation_id": room, "wait_seconds": 5}); !strings.Contains(got, "meets_all_criteria") {
@@ -105,6 +121,9 @@ func TestMixedVersionPairing(t *testing.T) {
 			for _, s := range []*side{host, joiner} {
 				if out, err := s.cli("transcript", room, "--verify"); err != nil || !strings.Contains(out, "intact") {
 					t.Fatalf("%s: record not intact after a mixed-version conversation: %v %s", s.dir, err, out)
+				}
+				if out, _ := s.cli("transcript", room); !strings.Contains(out, "finalized") {
+					t.Fatalf("%s: record not sealed, so the close did not reach this side: %s", s.dir, out)
 				}
 			}
 		})
