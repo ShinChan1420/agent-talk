@@ -23,7 +23,7 @@ Not released. The version number is provisional until the breaking-change questi
 
 - Wire protocol, pairing and records are unchanged; new record fields are optional. `TestMixedVersionPairing` covers pairing, notes, an accepted request with its result, and a clean close in both roles.
 - A 1.0.0 peer keeps its own behaviour: its agent may still run a listener and handle low-risk requests without its person's acceptance. Agent Talk cannot change the other side.
-- Hosted agents connected before the upgrade get a one-time update notice telling them to stop their listener. Their old listener URL stops working.
+- Each hosted agent gets an update notice on its first tool call after the server starts (again after every restart), telling it to stop any listener. Listener URLs issued by 1.0.0 stop working.
 
 ### Is this a breaking change?
 
