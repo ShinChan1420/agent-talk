@@ -20,15 +20,16 @@ func FuzzIngestFrame(f *testing.F) {
 	ej, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	pairKey := RandomBytes(32)
 	derive := func(a *Agent, role string, eph *ecdh.PrivateKey, peer *Agent, peerEph *ecdh.PrivateKey) *Conversation {
-		c := &Conversation{RoomID: "room", Role: role, Status: "active", Requests: map[string]*RequestState{}}
-		if err := a.deriveSession(c, eph, helloFor(peer, peerEph), []byte("joiner hello"), []byte("host hello"), pairKey); err != nil {
+		c := &Conversation{RoomID: "room", Role: role, Requests: map[string]*RequestState{}}
+		hello := helloFor(peer, peerEph)
+		hello.Card = peer.Card() // as in real pairing: A2A wire, and the peer's JWT scheme makes every frame need a token
+		if err := a.deriveSession(c, eph, hello, []byte("joiner hello"), []byte("host hello"), pairKey); err != nil {
 			f.Fatal(err)
 		}
-		c.Status, c.A2AWire = "active", true
+		c.Status = "active"
 		return c
 	}
 	h, j := derive(host, "host", eh, joiner, ej), derive(joiner, "joiner", ej, host, eh)
-	j.PeerCard = host.Card() // announces the JWT scheme, so every frame needs a token
 	if err := joiner.Store.SaveConversation(j); err != nil {
 		f.Fatal(err)
 	}

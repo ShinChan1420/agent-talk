@@ -1,6 +1,7 @@
 package mcpserver_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -379,7 +380,7 @@ func TestHostBehindCloudflare(t *testing.T) {
 	first := time.Since(t0)
 	body := string(must(io.ReadAll(resp.Body)))
 	resp.Body.Close()
-	// "At once" means before the wait ends; a fixed 200 ms bound failed on busy machines.
+	// "At once" means before the wait ends.
 	if first >= mcpserver.PendingWait || !strings.HasPrefix(body, "  ") || !strings.HasSuffix(strings.TrimSpace(body), "}") {
 		t.Fatalf("pending wait response: headers after %v (wait %v), body %q", first, mcpserver.PendingWait, body)
 	}
@@ -452,8 +453,7 @@ func TestMCPStreamsKeepAlive(t *testing.T) {
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	sid := resp.Header.Get("Mcp-Session-Id")
-	// 2 s, not 300 ms: connecting and three 40 ms heartbeats must not race a busy scheduler.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // only a ceiling
 	defer cancel()
 	get := must(http.NewRequestWithContext(ctx, "GET", url, nil))
 	get.Header.Set("Accept", "text/event-stream")
@@ -463,10 +463,15 @@ func TestMCPStreamsKeepAlive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(gresp.Body) // ends when ctx times out
-	gresp.Body.Close()
-	if n := strings.Count(string(body), ": keepalive\n\n"); n < 3 {
-		t.Fatalf("server-to-client stream: %d keep-alives in 2 s: %q", n, body)
+	defer gresp.Body.Close()
+	lines, n := bufio.NewScanner(gresp.Body), 0
+	for n < 3 && lines.Scan() {
+		if lines.Text() == ": keepalive" {
+			n++
+		}
+	}
+	if n < 3 {
+		t.Fatalf("server-to-client stream: only %d keep-alives before the stream ended", n)
 	}
 }
 
