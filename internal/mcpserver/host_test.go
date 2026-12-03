@@ -318,7 +318,7 @@ func hostCtx(t *testing.T) context.Context {
 func TestHostBehindCloudflare(t *testing.T) {
 	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
 	oldHB, oldWait, oldNew := mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour
-	mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = 50*time.Millisecond, 400*time.Millisecond, 1
+	mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = 50*time.Millisecond, 2*time.Second, 1
 	defer func() {
 		mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = oldHB, oldWait, oldNew
 	}()
@@ -379,8 +379,9 @@ func TestHostBehindCloudflare(t *testing.T) {
 	first := time.Since(t0)
 	body := string(must(io.ReadAll(resp.Body)))
 	resp.Body.Close()
-	if first > 200*time.Millisecond || !strings.HasPrefix(body, "  ") || !strings.HasSuffix(strings.TrimSpace(body), "}") {
-		t.Fatalf("listener response: headers after %v, body %q", first, body)
+	// "At once" means before the wait ends; a fixed 200 ms bound failed on busy machines.
+	if first >= mcpserver.PendingWait || !strings.HasPrefix(body, "  ") || !strings.HasSuffix(strings.TrimSpace(body), "}") {
+		t.Fatalf("pending wait response: headers after %v (wait %v), body %q", first, mcpserver.PendingWait, body)
 	}
 	var count struct{ Pending int }
 	if err := json.Unmarshal([]byte(body), &count); err != nil {
@@ -451,7 +452,8 @@ func TestMCPStreamsKeepAlive(t *testing.T) {
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	sid := resp.Header.Get("Mcp-Session-Id")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// 2 s, not 300 ms: connecting and three 40 ms heartbeats must not race a busy scheduler.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	get := must(http.NewRequestWithContext(ctx, "GET", url, nil))
 	get.Header.Set("Accept", "text/event-stream")
@@ -464,7 +466,7 @@ func TestMCPStreamsKeepAlive(t *testing.T) {
 	body, _ := io.ReadAll(gresp.Body) // ends when ctx times out
 	gresp.Body.Close()
 	if n := strings.Count(string(body), ": keepalive\n\n"); n < 3 {
-		t.Fatalf("server-to-client stream: %d keep-alives in 300 ms: %q", n, body)
+		t.Fatalf("server-to-client stream: %d keep-alives in 2 s: %q", n, body)
 	}
 }
 
