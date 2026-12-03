@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func testAgent(t *testing.T, name string) *Agent {
+func testAgent(t testing.TB, name string) *Agent {
 	t.Helper()
 	cfg := DefaultConfig()
 	cfg.AgentName, cfg.DataDir, cfg.RelayURL = name, t.TempDir(), "http://127.0.0.1:1"

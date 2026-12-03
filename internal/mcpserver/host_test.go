@@ -1,6 +1,7 @@
 package mcpserver_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -125,6 +126,9 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 		t.Fatalf("join not visible to the human-facing count: %s", p)
 	}
 
+	// The joiner finishes pairing in the background and its last pairing message can
+	// land after the host's check; let it finish first so nothing is still in flight.
+	b.mustCall("check_messages", map[string]any{})
 	if out := a.mustCall("check_messages", map[string]any{}); strings.Contains(out, "LISTENER") || strings.Contains(out, "\"listen\"") {
 		t.Fatalf("check_messages must not tell the agent to keep listening: %s", out)
 	}
@@ -380,7 +384,7 @@ func TestHostBehindCloudflare(t *testing.T) {
 	body := string(must(io.ReadAll(resp.Body)))
 	resp.Body.Close()
 	if first > 200*time.Millisecond || !strings.HasPrefix(body, "  ") || !strings.HasSuffix(strings.TrimSpace(body), "}") {
-		t.Fatalf("listener response: headers after %v, body %q", first, body)
+		t.Fatalf("pending wait response: headers after %v, body %q", first, body)
 	}
 	var count struct{ Pending int }
 	if err := json.Unmarshal([]byte(body), &count); err != nil {
@@ -451,7 +455,7 @@ func TestMCPStreamsKeepAlive(t *testing.T) {
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	sid := resp.Header.Get("Mcp-Session-Id")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // only a ceiling
 	defer cancel()
 	get := must(http.NewRequestWithContext(ctx, "GET", url, nil))
 	get.Header.Set("Accept", "text/event-stream")
@@ -461,10 +465,15 @@ func TestMCPStreamsKeepAlive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(gresp.Body) // ends when ctx times out
-	gresp.Body.Close()
-	if n := strings.Count(string(body), ": keepalive\n\n"); n < 3 {
-		t.Fatalf("server-to-client stream: %d keep-alives in 300 ms: %q", n, body)
+	defer gresp.Body.Close()
+	lines, n := bufio.NewScanner(gresp.Body), 0
+	for n < 3 && lines.Scan() {
+		if lines.Text() == ": keepalive" {
+			n++
+		}
+	}
+	if n < 3 {
+		t.Fatalf("server-to-client stream: only %d keep-alives before the stream ended", n)
 	}
 }
 

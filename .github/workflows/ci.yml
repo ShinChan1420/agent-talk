@@ -16,3 +16,13 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
+  race:
+    # The race detector needs cgo; the Linux runner has a C toolchain. -short skips the
+    # tests that build and run separate binaries, which -race would not instrument.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -race -short -count=1 ./...

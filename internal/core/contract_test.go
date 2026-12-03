@@ -98,6 +98,10 @@ func TestContractAndNotifications(t *testing.T) {
 	if rin.Spec == nil || len(rin.Spec.AcceptanceCriteria) != 2 {
 		t.Fatal("revision lacks criteria")
 	}
+	// A revision is a new request: the first acceptance does not cover it.
+	if _, err := bob.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindResult, Body: "Done.", InReplyTo: rev.MessageID}); err == nil || !strings.Contains(err.Error(), "not been accepted") {
+		t.Fatalf("the earlier acceptance was reused for the revision: %v", err)
+	}
 	accept(t, bob, room, rev.MessageID)
 
 	// Bob is blocked and needs Alice's input: urgent noise on Alice's side.
