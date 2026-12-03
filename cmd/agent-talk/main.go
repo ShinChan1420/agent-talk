@@ -42,7 +42,7 @@ Human-only supervision (run it yourself in a terminal)
   agent-talk contacts                      list known peer identities
   agent-talk contacts revoke FINGERPRINT   refuse a key from now on (impostor, leaked key)
   agent-talk pending                       list requests waiting for approval
-  agent-talk approve CONV_ID MESSAGE_ID    approve a request after reading it
+  agent-talk accept CONV_ID MESSAGE_ID     accept a request after reading it (approve also works)
   agent-talk decline CONV_ID MESSAGE_ID [REASON]
 
 Records
@@ -105,7 +105,7 @@ func main() {
 		})
 	case "pending":
 		err = withAgent(args, cmdPending)
-	case "approve", "decline":
+	case "accept", "approve", "decline":
 		err = withAgent(args, func(a *core.Agent, rest []string) error { return cmdDecide(ctx, a, cmd, rest) })
 	case "transcript":
 		err = withAgent(args, cmdTranscript)

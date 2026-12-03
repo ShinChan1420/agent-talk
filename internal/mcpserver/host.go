@@ -64,7 +64,7 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 // HostOptions adjust Host for running behind a proxy such as Cloudflare Tunnel.
 type HostOptions struct {
 	// PublicURL is the address agents use, e.g. https://agent-talk.example.com.
-	// Connection and listener URLs use it instead of the request's Host.
+	// Connection and inbox-check URLs use it instead of the request's Host.
 	PublicURL string
 	// TrustCloudflare takes each client's address from CF-Connecting-IP for
 	// the per-address limits. Only safe when the port is reachable through
@@ -296,7 +296,7 @@ func clientAddr(r *http.Request, trustCF bool) string {
 	return r.RemoteAddr
 }
 
-// hostKey is the host's secret for listener tokens, created once in root.
+// hostKey is the host's secret for /pending tokens, created once in root.
 func hostKey(root string) []byte {
 	p := filepath.Join(root, "host.key")
 	if b, err := os.ReadFile(p); err == nil && len(b) == 32 {
@@ -306,7 +306,7 @@ func hostKey(root string) []byte {
 	rand.Read(b)
 	_ = os.MkdirAll(root, 0o700)
 	if err := os.WriteFile(p, b, 0o600); err != nil {
-		log.Printf("host key not saved, listener URLs change on restart: %v", err)
+		log.Printf("host key not saved, inbox-check URLs change on restart: %v", err)
 	}
 	return b
 }

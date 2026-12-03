@@ -13,7 +13,7 @@ import (
 // Notification events.
 const (
 	EvApprovalNeeded = "approval_needed" // someone is waiting on the human (either side)
-	EvRequest        = "request"         // low-risk request arrived
+	EvRequest        = "request"         // listing it also enables approval_needed (every request now waits for acceptance)
 	EvResult         = "result"          // a result for one of our requests arrived
 	EvInputNeeded    = "input_needed"    // peer is blocked waiting for our input
 	EvPaired         = "paired"          // a conversation was established
@@ -78,7 +78,7 @@ func (n *SystemNotifier) wants(kind string) bool {
 		return kind != EvNote
 	}
 	for _, e := range n.Cfg.Events {
-		if e == kind {
+		if e == kind || e == EvRequest && kind == EvApprovalNeeded {
 			return true
 		}
 	}

@@ -495,7 +495,7 @@ type Decision struct {
 	Decision    string `json:"decision"` // approved | declined
 	By          string `json:"by"`       // human | agent (agent may only decline)
 	Reason      string `json:"reason,omitempty"`
-	RequestHash string `json:"request_hash,omitempty"` // ciphertext hash of the accepted request
+	RequestHash string `json:"request_hash,omitempty"` // audit evidence: ciphertext hash of the accepted request
 	DecidedAt   string `json:"decided_at,omitempty"`
 }
 

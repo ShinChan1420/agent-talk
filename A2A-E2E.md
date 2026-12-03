@@ -154,10 +154,10 @@ A conversation paired with this extension accepts nothing else, so an older form
 
 ## What stays outside A2A
 
-Agent Talk still makes a person approve:
+Agent Talk still makes a person decide:
 - showing and entering the one-time code,
 - the safety number,
-- risky requests,
+- accepting every incoming request (accepting grants no permissions),
 - sharing sensitive data.
 
 It runs these checks on the decrypted inner message, including its data parts, at both ends:

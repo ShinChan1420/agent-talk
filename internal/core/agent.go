@@ -1057,7 +1057,7 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 		if replyTo == nil || replyTo.Direction != "in" {
 			return nil, errors.New("a result must set in_reply_to to a request you received")
 		}
-		if replyTo.Status == StatusNeedsApproval {
+		if replyTo.Status == StatusNeedsApproval || replyTo.Status == StatusOpen {
 			return nil, errors.New("that request has not been accepted by your user. Do not work on it or report results; show it to your user and call review_request (accept) first")
 		}
 		if replyTo.Status != StatusDeclined {
@@ -1121,7 +1121,7 @@ func (a *Agent) Send(ctx context.Context, ap Approver, in SendInput) (*SendResul
 		detail := fmt.Sprintf("Outgoing %s to %s (%s conversation), risk %s: %s\n\nSubject: %s\n\n%s",
 			in.Kind, c.PeerName, c.Mode, risk.Level, strings.Join(risk.Reasons, "; "), in.Subject, excerpt(in.Body, 1500))
 		// Never hold the agent lock while a person decides: polling,
-		// listeners and other tools must keep working meanwhile.
+		// polling and other tools must keep working meanwhile.
 		a.mu.Unlock()
 		d, err := a.authorize(ctx, ap, "Send a "+risk.Level+"-risk message to "+c.PeerName+"?", detail)
 		a.mu.Lock()
@@ -1553,7 +1553,7 @@ func (a *Agent) notifyIncoming(c *Conversation, in *Incoming) {
 	switch {
 	case in.Status == StatusNeedsApproval:
 		ev.Kind, ev.Urgent = EvApprovalNeeded, true
-		ev.Title = in.From + " needs your approval"
+		ev.Title = in.From + " needs your acceptance"
 		ev.Message = "Request (" + in.Risk.Level + " risk): " + what
 	case in.Report != nil && in.Report.Status == ReportNeedsInput:
 		ev.Kind, ev.Urgent = EvInputNeeded, true
@@ -1825,8 +1825,8 @@ const (
 )
 
 // warn queues a warning for the agent. The same text again within
-// WarnRepeatAfter is dropped, so a relay that is down does not wake the
-// listener every few seconds or flood check_messages. Caller holds mu.
+// WarnRepeatAfter is dropped, so a relay that is down does not flood
+// check_messages or the person's notifications. Caller holds mu.
 func (a *Agent) warn(msg string) {
 	now := time.Now()
 	if a.warnSeen == nil {

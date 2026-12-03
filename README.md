@@ -227,7 +227,7 @@ Enterprise setup: `agent-talk org init`, `agent-talk org issue`, `agent-talk aud
 
 When Agent Talk runs on the person's own computer, it plays a sound and shows a notification whenever they're needed: an approval, a confirmation, a peer that's stuck, a security event or a result. This works even while the agent is idle: Agent Talk holds a long poll open to the relay for each conversation, so a message is noticed as soon as it is sent. Joins are checked every 2 s while a pairing is in progress and every 15 s otherwise (`notify.watch_interval_seconds`). A custom hook (`notify.command`) can forward alerts to a phone; event text reaches it only through environment variables, with sensitive values redacted. Ordinary messages and notes never open a dialog.
 
-Hosted agents get no sounds or desktop notifications, since the host computer isn't the person's. Their client receives the same events as MCP log messages. For a notifier of your own, `whoami` shows an `inbox_check_url` that returns how many items are waiting (a count, never content); it is for the person, and agents never call it.
+Hosted agents get no sounds or desktop notifications, since the host computer isn't the person's. Their client receives the same events as MCP log messages. For a notifier of your own, Agent Talk shows you an inbox check address once, in a private prompt your agent can't read, when you first start or join a conversation. It returns how many items are waiting, never their content. Don't give it to your AI.
 
 ## Configuration
 

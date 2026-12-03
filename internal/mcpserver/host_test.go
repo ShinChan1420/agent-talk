@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,26 +71,26 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 	if strings.Contains(out0, "AGENT TALK WAS UPDATED") {
 		t.Fatal("update notice repeated")
 	}
-	// First-time setup: whoami gives one client rule for the tools, no listener,
-	// and the inbox check URL for the human's own notifier.
+	// First-time setup: whoami gives one client rule for the tools, and never
+	// a listener or the human-only inbox URL.
 	var who struct {
 		Setup struct {
 			Rules []string `json:"claude_code_allow_rules"`
 		} `json:"client_setup"`
-		Inbox struct {
-			URL string `json:"url"`
-		} `json:"inbox_check_url"`
 	}
 	json.Unmarshal([]byte(out0), &who)
 	if len(who.Setup.Rules) != 1 || who.Setup.Rules[0] != "mcp__agent-talk" {
 		t.Fatalf("client setup rules: %v", who.Setup.Rules)
 	}
-	if who.Inbox.URL != aPending || strings.Contains(out0, "curl -sf") || strings.Contains(out0, "\"listen\"") {
-		t.Fatalf("whoami must give the human an inbox URL and the agent no listener: %s", out0)
+	if strings.Contains(out0, aPending) || strings.Contains(out0, "curl -sf") || strings.Contains(out0, "\"listen\"") {
+		t.Fatalf("whoami must give the agent no listener and no inbox URL: %s", out0)
 	}
 	out := a.mustCall("establish_conversation", map[string]any{"user_request": "I would like to start a conversation", "your_name": "Shin's Claude"})
 	if a.shown == "" || strings.Contains(out, a.shown) {
 		t.Fatalf("code not shown privately to the human: %s", out)
+	}
+	if !slices.ContainsFunc(a.prompts, func(p string) bool { return strings.Contains(p, aPending) }) {
+		t.Fatalf("inbox URL not shown privately to the human: %v", a.prompts)
 	}
 	if strings.Contains(out, "curl -sf") || strings.Contains(out, "\"listen\"") || strings.Contains(out, "/pending/") {
 		t.Fatalf("establish_conversation must not hand the agent a listener: %s", out)
@@ -344,8 +345,8 @@ func TestHostBehindCloudflare(t *testing.T) {
 		if err == nil {
 			t.Cleanup(func() { cs.Close() })
 			out := must(cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "whoami"})).Content[0].(*mcp.TextContent).Text
-			if !strings.Contains(out, "\"url\": \""+public+"/pending/") || strings.Contains(out, "curl -sf") {
-				t.Fatalf("inbox check URL not on the public URL, or a listener handed to the agent: %s", out)
+			if strings.Contains(out, public+"/pending/") || strings.Contains(out, "curl -sf") {
+				t.Fatalf("inbox URL or a listener handed to the agent: %s", out)
 			}
 		}
 		return err
