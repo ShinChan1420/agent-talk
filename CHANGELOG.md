@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.1.0-dev (unreleased)
+## 2.0.0-dev (unreleased)
 
-Not released. The version number is provisional until the breaking-change question below is decided.
+Not released. Version 2.0.0 was chosen because the changes below are intentional breaking changes: human-controlled execution is now a fundamental product requirement.
 
 ### Changed
 
