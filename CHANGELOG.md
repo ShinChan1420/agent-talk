@@ -16,8 +16,8 @@ Not released. The version number is provisional until the breaking-change questi
 ### Added
 
 - `TestMixedVersionPairing` runs the current build against the 1.0.0 release in both roles.
-- `FuzzIngestFrame` fuzzes message ingestion: signature, token, code binding, sequence, replay and decryption.
-- A CI job runs `go test -race ./...` on Linux. CI checks out full history so the release tag is available.
+- `FuzzIngestFrame` fuzzes message ingestion in a fixed, real paired session. In one mode it fuzzes the raw signature and token; in the other the harness signs and token-wraps each fuzzed frame, so sequence handling, the duplicate window, the sequence-reuse check and decryption get authenticated input. Only the genuine content is ever accepted, once.
+- A CI job runs `go test -race -short ./...` on Linux. `-short` skips `TestMixedVersionPairing` and `TestRealProcesses`, which build and run separate binaries. The job has not run yet. CI checks out full history in the test job so the release tag is available.
 
 ### Compatibility with 1.0.0
 
