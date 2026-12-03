@@ -43,10 +43,15 @@ type alignBody struct {
 func recordDigest(recs []Record, event string, limit int) (int, string) {
 	h := sha256.Sum256([]byte("agent-talk/align/v1")) // same seed on both sides
 	n := 0
+	// A crash after a record was written but before the conversation state
+	// was saved processes that message again, so its line can appear twice.
+	counted := map[string]bool{}
 	for _, r := range recs {
-		if r.Event != event || r.MessageID == "" || r.CTSHA256 == "" {
+		k := r.MessageID + "|" + r.CTSHA256
+		if r.Event != event || r.MessageID == "" || r.CTSHA256 == "" || counted[k] {
 			continue
 		}
+		counted[k] = true
 		if limit >= 0 && n >= limit {
 			break
 		}

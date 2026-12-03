@@ -188,7 +188,7 @@ func (a *Agent) finalize(c *Conversation, why string) {
 	c.Status = "closed"
 	// (Messages already received but not yet read by the agent stay queued,
 	// encrypted, until the next check_messages hands them over and clears them.)
-	c.Requests, c.Skipped = map[string]*RequestState{}, nil
+	c.Requests, c.Skipped, c.Seen = map[string]*RequestState{}, nil, nil
 	c.SendCK, c.RecvCK, c.PendingPairKey, c.PendingEphSK, c.PendingHello, c.CodeKey = "", "", "", "", "", ""
 	_ = a.Store.SaveConversation(c)
 	if sc, err := a.Store.LoadStorage(); err == nil && sc.Locked {

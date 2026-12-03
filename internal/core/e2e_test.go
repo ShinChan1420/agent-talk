@@ -409,7 +409,9 @@ func TestTamperReplayAndOutsiders(t *testing.T) {
 		t.Fatal("alice can still send after bob's emergency close")
 	}
 
-	// Replaying a genuine message (re-served with a new index) also closes it.
+	// An identical, authenticated copy of a genuine message (re-served with a
+	// new index) is a retransmission: dropped, with no effect and the
+	// conversation still open. Conflicting replays are in retransmit_test.go.
 	carol, dave := e.agent("carol"), e.agent("dave")
 	room2, _ := pair(t, carol, dave, core.ModePersonal)
 	var captured core.StoredMessage
@@ -434,13 +436,23 @@ func TestTamperReplayAndOutsiders(t *testing.T) {
 	if len(res.Messages) != 1 || res.Messages[0].Body != "hello two" {
 		t.Fatalf("expected the genuine message: %+v", res)
 	}
+	before := must(dave.Store.LoadConversation(room2))
 	res = must(dave.Check(ctx, room2, 0))
 	e.hook.set(nil)
-	if len(res.Messages) != 0 || !strings.Contains(strings.Join(res.Warnings, " "), "replay") {
-		t.Fatalf("replay not caught: %+v", res)
+	if len(res.Messages) != 0 || len(res.Warnings) != 0 {
+		t.Fatalf("retransmission was delivered again or warned about: %+v", res)
 	}
-	if _, q := dave.Store.Quarantined(room2); !q {
-		t.Fatal("replay did not close the conversation")
+	after := must(dave.Store.LoadConversation(room2))
+	if after.Status != "active" || after.RecvCK != before.RecvCK || after.RecvSeq != before.RecvSeq || len(after.Skipped) != len(before.Skipped) {
+		t.Fatalf("retransmission changed the conversation: status %s, seq %d -> %d", after.Status, before.RecvSeq, after.RecvSeq)
+	}
+	if !strings.Contains(transcriptText(t, dave, room2), "identical copy") {
+		t.Fatal("dropped retransmission left no record line")
+	}
+	// The fake index moved dave's fetch cursor, so prove the session still works in the other direction.
+	must(dave.Send(ctx, nil, core.SendInput{ConversationID: room2, Kind: core.KindNote, Body: "hello three"}))
+	if res = must(carol.Check(ctx, room2, 0)); len(res.Messages) != 1 || res.Messages[0].Body != "hello three" {
+		t.Fatalf("conversation unusable after a retransmission: %+v", res)
 	}
 
 	// An outsider with its own valid key cannot read or post to a room.

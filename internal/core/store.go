@@ -418,7 +418,10 @@ type Conversation struct {
 	RecvCK  string            `json:"recv_ck,omitempty"`
 	RecvSeq uint64            `json:"recv_seq"`
 	Skipped map[string]string `json:"skipped,omitempty"` // seq -> message key (out-of-order)
-	Cursor  int64             `json:"cursor"`
+	// Seen maps each consumed seq to its frame digest, so an identical
+	// retransmission can be told apart from a replay of a different frame.
+	Seen   map[string]string `json:"seen,omitempty"`
+	Cursor int64             `json:"cursor"`
 
 	// Joiner-only, wiped once pairing completes.
 	PendingPairKey string `json:"pending_pair_key,omitempty"`
