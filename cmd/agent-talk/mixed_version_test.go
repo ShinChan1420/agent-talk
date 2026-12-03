@@ -2,60 +2,34 @@ package main_test
 
 // Mixed-version test: the current build must keep pairing and talking with a
 // released build (AGENT_TALK_BASELINE_REF, default tag 1.0.0) in both roles,
-// over a relay run by the released build. New protocol features must stay off
-// between them.
+// over a relay run by the released build.
 
 import (
-	"archive/zip"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ShinChan1420/agent-talk/internal/core"
 )
 
-// buildBaseline builds agent-talk from a git ref, taken from a git archive so
-// the working tree and its worktrees are never touched.
+// buildBaseline builds agent-talk at ref from a private clone, so the working
+// tree, its index and its worktrees are never touched.
 func buildBaseline(t *testing.T, tmp, ref string) string {
 	t.Helper()
 	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		t.Skipf("git not available: %v", err)
 	}
-	archive := filepath.Join(tmp, "baseline.zip")
-	if out, err := exec.Command("git", "-C", strings.TrimSpace(string(root)), "archive", "--format=zip", "-o", archive, ref).CombinedOutput(); err != nil {
-		t.Fatalf("git archive %s: %v\n%s", ref, err, out)
-	}
 	src := filepath.Join(tmp, "baseline-src")
-	zr, err := zip.OpenReader(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer zr.Close()
-	for _, f := range zr.File {
-		dst := filepath.Join(src, filepath.FromSlash(f.Name))
-		if !strings.HasPrefix(dst, src+string(os.PathSeparator)) {
-			t.Fatalf("archive entry escapes the folder: %s", f.Name)
-		}
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		os.MkdirAll(filepath.Dir(dst), 0o755)
-		r, err := f.Open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		w, err := os.Create(dst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = io.Copy(w, r)
-		r.Close()
-		w.Close()
-		if err != nil {
-			t.Fatal(err)
+	for _, args := range [][]string{
+		{"clone", "-q", "--no-checkout", strings.TrimSpace(string(root)), src},
+		{"-C", src, "checkout", "-q", ref},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s(a shallow clone needs: git fetch --tags)", args, err, out)
 		}
 	}
 	return buildAgentTalk(t, filepath.Join(src, "cmd", "agent-talk"), filepath.Join(tmp, "agent-talk-baseline"))
@@ -69,6 +43,7 @@ func TestMixedVersionPairing(t *testing.T) {
 	if ref == "" {
 		ref = "1.0.0"
 	}
+	t.Setenv("AGENT_TALK_TEST_RELAY", "") // always the released build's relay
 	tmp := t.TempDir()
 	current := buildAgentTalk(t, ".", filepath.Join(tmp, "agent-talk"))
 	baseline := buildBaseline(t, tmp, ref)
@@ -79,28 +54,24 @@ func TestMixedVersionPairing(t *testing.T) {
 		{"current hosts, baseline joins", current, baseline},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			host, joiner := startSide(t, tc.hostBin, dir, relayURL, "host"), startSide(t, tc.joinerBin, dir, relayURL, "joiner")
-			for _, s := range []*side{host, joiner} {
-				s.must("setup_storage", map[string]any{})
-			}
+			host.must("setup_storage", map[string]any{})
+			joiner.must("setup_storage", map[string]any{})
 			host.must("create_invite", map[string]any{"mode": "personal"})
 			joiner.human.joinWith = host.human.shown
-			joiner.must("join_conversation", map[string]any{"wait_seconds": 1})
+			var card core.PairEvent
+			json.Unmarshal([]byte(joiner.must("join_conversation", map[string]any{"wait_seconds": 1})), &card)
+			room := card.ConversationID
 			host.must("check_messages", map[string]any{})
 			joiner.must("check_messages", map[string]any{})
-			var room string
 			for _, s := range []*side{host, joiner} {
-				listed := s.must("list_conversations", map[string]any{})
-				if !strings.Contains(listed, `"status": "active"`) {
-					s.must("check_messages", map[string]any{"wait_seconds": 2})
-					listed = s.must("list_conversations", map[string]any{})
-				}
-				if !strings.Contains(listed, `"status": "active"`) {
+				s.must("check_messages", map[string]any{"conversation_id": room})
+			}
+			for _, s := range []*side{host, joiner} {
+				if listed := s.must("list_conversations", map[string]any{}); !strings.Contains(listed, `"status": "active"`) {
 					t.Fatalf("%s: not open after pairing across versions: %s", s.dir, listed)
-				}
-				if i := strings.Index(listed, `"conversation_id": "`); i >= 0 {
-					room = strings.SplitN(listed[i+len(`"conversation_id": "`):], `"`, 2)[0]
 				}
 			}
 
