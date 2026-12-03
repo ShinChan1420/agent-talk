@@ -126,6 +126,9 @@ func TestHostedAgentsConnectByURLAndPair(t *testing.T) {
 		t.Fatalf("join not visible to the human-facing count: %s", p)
 	}
 
+	// The joiner finishes pairing in the background and its last pairing message can
+	// land after the host's check; let it finish first so nothing is still in flight.
+	b.mustCall("check_messages", map[string]any{})
 	if out := a.mustCall("check_messages", map[string]any{}); strings.Contains(out, "LISTENER") || strings.Contains(out, "\"listen\"") {
 		t.Fatalf("check_messages must not tell the agent to keep listening: %s", out)
 	}
@@ -319,7 +322,7 @@ func hostCtx(t *testing.T) context.Context {
 func TestHostBehindCloudflare(t *testing.T) {
 	defer func() { mcpserver.Desktop = core.DesktopDialog{} }()
 	oldHB, oldWait, oldNew := mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour
-	mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = 50*time.Millisecond, 2*time.Second, 1
+	mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = 50*time.Millisecond, 400*time.Millisecond, 1
 	defer func() {
 		mcpserver.PendingHeartbeat, mcpserver.PendingWait, mcpserver.NewAgentsPerHour = oldHB, oldWait, oldNew
 	}()
@@ -380,9 +383,8 @@ func TestHostBehindCloudflare(t *testing.T) {
 	first := time.Since(t0)
 	body := string(must(io.ReadAll(resp.Body)))
 	resp.Body.Close()
-	// "At once" means before the wait ends.
-	if first >= mcpserver.PendingWait || !strings.HasPrefix(body, "  ") || !strings.HasSuffix(strings.TrimSpace(body), "}") {
-		t.Fatalf("pending wait response: headers after %v (wait %v), body %q", first, mcpserver.PendingWait, body)
+	if first > 200*time.Millisecond || !strings.HasPrefix(body, "  ") || !strings.HasSuffix(strings.TrimSpace(body), "}") {
+		t.Fatalf("pending wait response: headers after %v, body %q", first, body)
 	}
 	var count struct{ Pending int }
 	if err := json.Unmarshal([]byte(body), &count); err != nil {
