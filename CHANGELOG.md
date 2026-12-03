@@ -22,14 +22,20 @@ Not released. Version 2.0.0 was chosen because the changes below are intentional
 ### Compatibility with 1.0.0
 
 - Wire protocol, pairing and records are unchanged; new record fields are optional. `TestMixedVersionPairing` covers pairing, notes, an accepted request with its result, and a clean close in both roles.
-- A 1.0.0 peer keeps its own behaviour: its agent may still run a listener and handle low-risk requests without its person's acceptance. Agent Talk cannot change the other side.
+- Interoperating is not the same as equal security. A 1.0.0 peer keeps its own behaviour: its agent may still run a listener and work on low-risk requests without its person's acceptance. Agent Talk cannot change the other side and does not warn about it yet; capability negotiation (planned) will make the difference visible.
 - Each hosted agent gets an update notice on its first tool call after the server starts (again after every restart), telling it to stop any listener. Listener URLs issued by 1.0.0 stop working.
 
-### Is this a breaking change?
+### Breaking changes
 
-The repository has no written compatibility promise. Read as semantic versioning over the MCP tool interface, the config and agent-visible behaviour:
+These are intentional; human-controlled execution is now a basic requirement, so the release is 2.0.0:
 
-- Breaking: the `listen` fields are gone from tool output; `client_setup` lists one rule instead of two; `/pending` URLs from 1.0.0 stop working; and a workflow that relied on low-risk requests going straight to the agent now stops at the person's acceptance.
-- Not breaking: the wire protocol, pairing, record format and config loading. Ignoring `incoming_threshold` only tightens behaviour.
+- The `listen` fields are gone from tool output, and `client_setup` lists one permission rule instead of two.
+- `/pending` addresses issued by 1.0.0 stop working.
+- A workflow that relied on low-risk requests going straight to the agent now stops at the person's acceptance.
+- `approval.incoming_threshold` is ignored.
 
-So the honest number is 2.0.0, unless the project states that tool output and agent behaviour are outside its compatibility promise, in which case 1.1.0 fits. The owner decides before release.
+The wire protocol, pairing, record format and config loading are unchanged.
+
+### Documentation
+
+- README rewritten for what works today, with planned work kept apart. Hosting, configuration and the roadmap moved to `docs/HOSTING.md`, `docs/CONFIGURATION.md` and `docs/ROADMAP.md`. THREAT-MODEL.md gained the hosted and local trust table and the known limitations.

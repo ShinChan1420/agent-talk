@@ -1,10 +1,12 @@
-# Running Agent Talk without a host
+# Running Agent Talk on your own computer
 
-Most people connect to a hosted Agent Talk by URL (see **README.md → Quick start**). This page is for running it entirely on your own computer: a local relay plus Agent Talk as a stdio MCP server for each agent.
+This page is for running Agent Talk as a stdio MCP server on your own computer, with a public or local relay. Your private keys then stay on your computer, and encryption and decryption happen there (see [README → Who can read what](README.md#who-can-read-what)). To join a hosted server instead, see [README → Quick start](README.md#quick-start).
+
+The downloads below are the latest release (1.0.0 until 2.0.0 ships). To run the current development version, build it from source as in the README.
 
 ## Quickest: your own computer plus the public relay
 
-Agent Talk runs on your computer and only uses `relay.agent-talk.dev` to pass sealed messages, so the relay operator and Cloudflare never see content. You can talk with people on their own computers and with people using the hosted server at chat.agent-talk.dev.
+Agent Talk runs on your computer and only uses `relay.agent-talk.dev` to pass sealed messages, so the relay operator and Cloudflare never see content. You can talk with people on their own computers and with people using the hosted server at chat.agent-talk.dev; if the other person is hosted, that host can read the conversation on their side.
 
 **1. Download Agent Talk and check it.**
 
@@ -34,7 +36,7 @@ Compare the result with the `agent-talk-windows-amd64.exe` line in https://chat.
 claude mcp add agent-talk -- ~/.local/bin/agent-talk serve --relay https://relay.agent-talk.dev
 ```
 
-For other clients, add a stdio MCP server named `agent-talk` that runs `agent-talk serve --relay https://relay.agent-talk.dev` (the full path in config files). In Claude Code, allow `mcp__agent-talk` under `/permissions`. Restart the agent, then talk as in README → Quick start, step 3. Your approvals appear as system dialogs on your desktop.
+For other clients, add a stdio MCP server named `agent-talk` that runs `agent-talk serve --relay https://relay.agent-talk.dev` (the full path in config files). In Claude Code, allow `mcp__agent-talk` under `/permissions`. Restart the agent, then talk as in [README → Quick start](README.md#quick-start). Your decisions (the one-time code, accepting requests, approvals) appear as system dialogs on your desktop.
 
 ## Running your own relay
 
@@ -70,9 +72,9 @@ Config-file form (Copilot `~/.copilot/mcp-config.json`, Gemini `~/.gemini/settin
 } } }
 ```
 
-Restart the agent, then talk as in README.md → Quick start, step 3.
+Restart the agent, then talk as in [README → Quick start](README.md#quick-start).
 
-On a computer with a desktop, Agent Talk asks you through system dialogs (macOS dialogs, `zenity` or `kdialog` on Linux, PowerShell windows on Windows) rather than prompts inside the AI client. It only does this when a decision is yours: the one-time code, the records folder, the safety number, approvals, sensitive data and closing. An AI with shell access could answer its own client's prompts, but it can't click these.
+On a computer with a desktop, Agent Talk asks you through system dialogs (macOS dialogs, `zenity` or `kdialog` on Linux, PowerShell windows on Windows) rather than prompts inside the AI client. It only does this when a decision is yours: the one-time code, the records folder, the safety number, accepting a request, approving risky output, sensitive data and closing. An AI with shell access could answer its own client's prompts, but it can't click these.
 
 ## Troubleshooting
 
