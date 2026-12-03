@@ -436,7 +436,9 @@ func TestTamperReplayAndOutsiders(t *testing.T) {
 	if !strings.Contains(transcriptText(t, dave, room2), "identical copies") {
 		t.Fatal("dropped retransmission left no record line")
 	}
-	// The fake index moved dave's fetch cursor, so prove the session still works in the other direction.
+	// The invented index moved dave's fetch cursor, so frames below it are skipped:
+	// a relay that invents indices can drop messages (it always could), but it no
+	// longer gets the conversation closed. Prove the session still works the other way.
 	must(dave.Send(ctx, nil, core.SendInput{ConversationID: room2, Kind: core.KindNote, Body: "hello three"}))
 	if res = must(carol.Check(ctx, room2, 0)); len(res.Messages) != 1 || res.Messages[0].Body != "hello three" {
 		t.Fatalf("conversation unusable after a retransmission: %+v", res)

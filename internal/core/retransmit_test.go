@@ -143,4 +143,65 @@ func TestReplayAndTamperStillClose(t *testing.T) {
 			t.Fatal("frame from another conversation did not close it")
 		}
 	})
+
+	// Copies of a received frame that are not byte-identical and authenticated.
+	// These pin the duplicate check after signature and token verification.
+	for name, alter := range map[string]func(m *core.StoredMessage, carol *core.Agent, room string){
+		"tampered copy keeping the original signature": func(m *core.StoredMessage, _ *core.Agent, _ string) {
+			ct, _ := core.UnB64(m.CT)
+			ct[len(ct)/2] ^= 1
+			m.CT = core.B64(ct)
+		},
+		"identical copy without its token": func(m *core.StoredMessage, _ *core.Agent, _ string) {
+			m.Auth = ""
+		},
+		"identical copy with a token from the wrong one-time code": func(m *core.StoredMessage, carol *core.Agent, room string) {
+			cc := must(carol.Store.LoadConversation(room))
+			m.Auth = core.MakeA2AToken(carol.ID.SignSK, cc.PeerSignPK, room, &core.MessagePost{Seq: m.Seq, Nonce: m.Nonce, CT: m.CT}, core.RandomBytes(32))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			carol, dave := e.agent("carol"), e.agent("dave")
+			room, _ := pair(t, carol, dave, core.ModePersonal)
+			captured := captureFrom(e, room, carol)
+			must(carol.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: "the real one"}))
+			must(dave.Check(ctx, room, 0))
+			if captured() == nil {
+				t.Fatal("setup: no frame captured")
+			}
+			copied := *captured()
+			copied.Index += 1000
+			alter(&copied, carol, room)
+			serveExtra(e, room, copied)
+			res := must(dave.Check(ctx, room, 0))
+			e.hook.set(nil)
+			if len(res.Messages) != 0 {
+				t.Fatalf("altered copy delivered: %+v", res)
+			}
+			if _, q := dave.Store.Quarantined(room); !q {
+				t.Fatalf("altered copy did not close the conversation: %+v", res)
+			}
+		})
+	}
+
+	t.Run("same message id at a new sequence number", func(t *testing.T) {
+		e := newEnv(t)
+		carol, dave := e.agent("carol"), e.agent("dave")
+		room, _ := pair(t, carol, dave, core.ModePersonal)
+		first := must(carol.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindNote, Body: "first"}))
+		must(dave.Check(ctx, room, 0))
+		again, _ := json.Marshal(core.Envelope{V: 1, ID: first.MessageID, Kind: core.KindNote, Body: "a different body under the same id",
+			SentAt: "2026-12-03T00:00:00Z", SenderName: carol.ID.Name})
+		if err := carol.SendRawEnvelope(ctx, room, again); err != nil {
+			t.Fatal(err)
+		}
+		res := must(dave.Check(ctx, room, 0))
+		if len(res.Messages) != 0 || !strings.Contains(strings.Join(res.Warnings, " "), "duplicate message id") {
+			t.Fatalf("reused message id not caught: %+v", res)
+		}
+		if _, q := dave.Store.Quarantined(room); !q {
+			t.Fatal("reused message id did not close the conversation")
+		}
+	})
 }

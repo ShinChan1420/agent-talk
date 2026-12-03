@@ -1364,8 +1364,8 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 		}
 	}
 
-	// Ed25519 signatures are deterministic: same frame, same digest.
-	key, digest := strconv.FormatUint(m.Seq, 10), B64(sha(sig))
+	// The digest covers what was signed, so it does not depend on the signer being deterministic.
+	key, digest := strconv.FormatUint(m.Seq, 10), B64(sha(MessageSigBytes(c.RoomID, m.Sender, m.Seq, m.Nonce, m.CT)))
 	if prev, ok := c.Seen[key]; ok {
 		if prev == digest {
 			return nil, errDuplicate
@@ -1438,8 +1438,10 @@ func (a *Agent) processMessage(c *Conversation, m StoredMessage) (*Incoming, err
 	}
 	c.Seen[key] = digest
 	// Bounded like the gap limit; an older copy falls back to the replay rejection.
-	if m.Seq >= maxSeqGap {
-		delete(c.Seen, strconv.FormatUint(m.Seq-maxSeqGap, 10))
+	for k := range c.Seen {
+		if s, _ := strconv.ParseUint(k, 10, 64); s+maxSeqGap < c.RecvSeq {
+			delete(c.Seen, k)
+		}
 	}
 	if env.Kind == KindConfirm {
 		return a.receiveConfirm(c, &env, m)
