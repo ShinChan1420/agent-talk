@@ -38,7 +38,6 @@ type Policy struct {
 	AllowedModes         []string `json:"allowed_modes,omitempty"`
 	TrustedOrgRoots      []string `json:"trusted_org_roots,omitempty"`
 	RevokedKeys          []string `json:"revoked_keys,omitempty"`
-	IncomingThreshold    string   `json:"incoming_threshold,omitempty"`
 	OutgoingThreshold    string   `json:"outgoing_threshold,omitempty"`
 	IdentityStorage      string   `json:"identity_storage,omitempty"` // "keychain" forces keychain
 	RelayAllowlist       []string `json:"relay_allowlist,omitempty"`
@@ -119,7 +118,6 @@ func (c *Config) applyPolicy(p *Policy) {
 		c.Enterprise.TrustedOrgRoots = p.TrustedOrgRoots // users cannot add roots
 	}
 	c.Identity.RevokedKeys = append(c.Identity.RevokedKeys, p.RevokedKeys...)
-	c.Approval.IncomingThreshold = stricter(c.Approval.IncomingThreshold, p.IncomingThreshold)
 	c.Approval.OutgoingThreshold = stricter(c.Approval.OutgoingThreshold, p.OutgoingThreshold)
 	if p.IdentityStorage == "keychain" {
 		c.Identity.Storage = "keychain"

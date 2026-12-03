@@ -211,23 +211,17 @@ func TestConfigCanOnlyTightenAndPolicyIsLocked(t *testing.T) {
 		os.Chmod(p, mode)
 		return p
 	}
-	// A user config can't loosen the built-in floor.
-	cfgPath := write("config.json", map[string]any{"data_dir": filepath.Join(dir, "d"), "approval": map[string]any{"incoming_threshold": "high"}}, 0o600)
-	if _, err := core.LoadConfig(cfgPath); err == nil {
-		t.Fatal("incoming_threshold high accepted")
-	}
-
 	old := core.PolicyPath
 	defer func() { core.PolicyPath = old }()
-	cfgPath = write("config.json", map[string]any{"data_dir": filepath.Join(dir, "d"), "relay_url": "https://relay.acme.example",
+	cfgPath := write("config.json", map[string]any{"data_dir": filepath.Join(dir, "d"), "relay_url": "https://relay.acme.example",
 		"enterprise": map[string]any{"trusted_org_roots": []string{"USER-ADDED-ROOT"}}}, 0o600)
-	core.PolicyPath = write("policy.json", map[string]any{"allowed_modes": []string{"personal", "enterprise"}, "incoming_threshold": "low",
+	core.PolicyPath = write("policy.json", map[string]any{"allowed_modes": []string{"personal", "enterprise"},
 		"trusted_org_roots": []string{"ADMIN-ROOT"}, "relay_allowlist": []string{"https://relay.acme.example"}, "disable_notify_command": true}, 0o644)
 	cfg, err := core.LoadConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Approval.IncomingThreshold != "low" || len(cfg.AllowedModes) != 2 || fmt.Sprint(cfg.Enterprise.TrustedOrgRoots) != "[ADMIN-ROOT]" {
+	if len(cfg.AllowedModes) != 2 || fmt.Sprint(cfg.Enterprise.TrustedOrgRoots) != "[ADMIN-ROOT]" {
 		t.Fatalf("policy not applied: %+v %+v %+v", cfg.Approval, cfg.AllowedModes, cfg.Enterprise.TrustedOrgRoots)
 	}
 	// A relay outside the allowlist is refused.

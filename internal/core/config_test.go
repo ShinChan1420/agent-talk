@@ -36,7 +36,25 @@ func TestLoadConfigInAppliesPolicyAndKeepsName(t *testing.T) {
 	if cfg.AgentName != "Shin's Claude" || cfg.DataDir != agent || cfg.RelayURL != "https://relay.acme.example" {
 		t.Fatalf("name/folder/relay wrong: %q %q %q", cfg.AgentName, cfg.DataDir, cfg.RelayURL)
 	}
-	if cfg.Policy == nil || cfg.Approval.IncomingThreshold != "low" || cfg.Notify.Command != "" || cfg.RememberConfirmed {
+	if cfg.Policy == nil || cfg.Notify.Command != "" || cfg.RememberConfirmed {
 		t.Fatalf("policy not applied: %+v %q", cfg.Approval, cfg.Notify.Command)
+	}
+}
+
+// Configs from before every request needed acceptance still load; the old
+// incoming_threshold setting is ignored.
+func TestOldIncomingThresholdStillLoads(t *testing.T) {
+	dir := t.TempDir()
+	old := core.PolicyPath
+	defer func() { core.PolicyPath = old }()
+	core.PolicyPath = filepath.Join(dir, "no-policy.json")
+	b, _ := json.Marshal(map[string]any{"agent_name": "Shin's Claude", "approval": map[string]any{"incoming_threshold": "medium"}})
+	os.WriteFile(filepath.Join(dir, "config.json"), b, 0o600)
+	cfg, err := core.LoadConfigIn(dir, "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatalf("an older config with medium must still load: %v", err)
+	}
+	if cfg.AgentName != "Shin's Claude" {
+		t.Fatalf("config not read: %q", cfg.AgentName)
 	}
 }

@@ -175,6 +175,14 @@ func pair(t testing.TB, host, joiner *core.Agent, mode string) (string, string) 
 	return room, jc.RoomID
 }
 
+// accept plays the human accepting an incoming request in a trusted prompt.
+func accept(t testing.TB, a *core.Agent, room, msgID string) {
+	t.Helper()
+	if st := must(a.Review(ctx, &yesApprover{}, core.ReviewInput{ConversationID: room, MessageID: msgID, Decision: "accept"})); st != core.StatusApproved {
+		t.Fatalf("accept: %s", st)
+	}
+}
+
 // yesApprover plays a human who agrees to everything, types the safety
 // number they were told (sn) and types the acceptance sentence.
 // confirmBoth plays both humans confirming each other's identity.
@@ -254,9 +262,13 @@ func TestPersonalConversationEndToEnd(t *testing.T) {
 		t.Fatalf("bob got %d messages, warnings %v", len(got.Messages), got.Warnings)
 	}
 	m := got.Messages[0]
-	if m.TreatAs != core.KindRequest || m.Status != core.StatusOpen || !strings.Contains(m.Body, secretPhrase) {
-		t.Fatalf("unexpected incoming: %+v", m)
+	if m.TreatAs != core.KindRequest || m.Status != core.StatusNeedsApproval || !strings.Contains(m.Body, secretPhrase) {
+		t.Fatalf("a low-risk request must still wait for acceptance: %+v", m)
 	}
+	if _, err := bob.Send(ctx, nil, core.SendInput{ConversationID: bj, Kind: core.KindResult, Body: "done", InReplyTo: r.MessageID}); err == nil {
+		t.Fatal("result allowed before the human accepted a low-risk request")
+	}
+	accept(t, bob, bj, r.MessageID)
 
 	_ = must(bob.Send(ctx, nil, core.SendInput{ConversationID: bj, Kind: core.KindResult, Body: "Done. Here is the summary: all good.", InReplyTo: r.MessageID}))
 	back := must(alice.Check(ctx, ah, 2*time.Second))

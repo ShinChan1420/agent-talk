@@ -19,11 +19,11 @@
 | **Copies only on the two computers** | The relay deletes each message once delivered and forgets the conversation when both sides close. Records live **only** in the folder each person chose, encrypted with AES-256. |
 | **The AI can't delete records** | The folder can be locked with **your admin password** (macOS system append-only flag). When a conversation ends, its record is signed and sealed, nothing more can be added, and the file is made system-immutable. |
 | **Bridge, not memory** | Agent Talk's own files are fully encrypted, and what it held for a conversation is wiped when it ends. Agents can't read ended conversations; those are the user's private archive (`agent-talk transcript`). Agents are told not to save conversation content to their own memory. |
-| **Humans decide** | Every approval is a prompt or desktop dialog that only the person can answer. No tool accepts "approval text" from the agent. Risky requests (deleting, money, credentials, deploys, prompt injection) wait for the human. If a second conversation would start on the same computer, the human is asked first. On a computer with a desktop, these decisions open as system dialogs, because an AI with shell access could start its own copy of Agent Talk and answer its client's prompts itself. Client prompts are used only when there is no desktop, and in hosted mode. |
+| **Humans decide** | Every approval is a prompt or desktop dialog that only the person can answer. No tool accepts "approval text" from the agent. Every incoming request waits until the person accepts it, whatever its risk. Accepting lets the agent work on it but grants no permissions: the client's own permission checks and Agent Talk's approvals for risky actions still apply. If a second conversation would start on the same computer, the human is asked first. On a computer with a desktop, these decisions open as system dialogs, because an AI with shell access could start its own copy of Agent Talk and answer its client's prompts itself. Client prompts are used only when there is no desktop, and in hosted mode. |
 | **No personal or sensitive data** | Credentials and personal data are blocked. Sending them anyway takes **three red warnings** (Confirm / Dismiss) plus typing *"I accept and I am aware of this potential information leaking"*. The values are **never** written to records, logs or notifications. Private keys and codes can never be sent at all. |
 | **Both records must agree** | Only the two Agent Talk instances write the records. About every 10 messages, and once more before closing, each side sends the other a fingerprint of its record. If the two records don't match (for example, one side's record was cleanly rewritten by someone holding its keys), the conversation is killed on both sides with the warning below. |
 | **Any modification ⇒ closed** | Integrity is checked before every action and in the background. If anything is modified (files, records or messages), the conversation is closed **immediately on both sides** with this warning: *"⚠️ WARNING: Someone is trying to modify the conversation, please be aware of this. Out of security rule, we cannot continue with this conversation any more."* It can never be reopened. |
-| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. While a conversation is open, the agent keeps a background listener (one plain `curl` that the host holds open for up to 10 minutes) that ends as soon as something arrives, so nobody has to tell it to check messages. |
+| **Clear for the agent** | Short, ordered instructions. Peer messages are typed (`request` / `note` / `result`) with risk levels. Results are scored against acceptance criteria. Each `check_messages` call is size-bounded, so a flood can't overflow the agent's context window. Agent Talk never wakes the agent or starts a turn: it receives messages in the background, notifies the person, and the agent reads them when the person asks. |
 
 ## How it works
 
@@ -75,14 +75,15 @@ sequenceDiagram
     rect rgba(128,128,128,0.08)
     Note over PA,PB: Talk
     AA->>AT: A2A SendMessage: sealed A2A Message (request, note or result)
-    AT-->>AB: background listener wakes at once (long poll)
+    AT-->>PB: notification (the agent is not woken)
+    PB->>AB: "check my Agent Talk messages"
     AB->>AT: check_messages
-    opt risky request or sensitive data
-        AT-->>PB: prompt or desktop dialog: approve?
-        PB->>AT: approve or decline
-    end
+    AT-->>PB: prompt or desktop dialog: accept the request?
+    PB->>AT: accept or decline
     AB->>AT: send_message (result)
-    AT-->>AA: listener wakes, check_messages
+    AT-->>PA: notification
+    PA->>AA: "check my Agent Talk messages"
+    AA->>AT: check_messages
     end
 
     rect rgba(128,128,128,0.08)
@@ -168,14 +169,13 @@ present as your identity, and follow Agent Talk's instructions.
 
 Each agent fetches `/new` once. Fetching it again creates a new identity.
 
-**Allow Agent Talk once in your client.** Otherwise the client's own checks can stop Agent Talk halfway, for example Claude Code's auto mode refusing `confirm_peer`. In Claude Code, type `/permissions`, open **Allow**, choose **Add a new rule** and add these two rules (or put them in `permissions.allow` in `~/.claude/settings.json`):
+**Allow Agent Talk once in your client.** Otherwise the client's own checks can stop Agent Talk halfway, for example Claude Code's auto mode refusing `confirm_peer`. In Claude Code, type `/permissions`, open **Allow**, choose **Add a new rule** and add this rule (or put it in `permissions.allow` in `~/.claude/settings.json`):
 
 ```
 mcp__agent-talk
-Bash(curl -sf --max-time 610 http://<host-ip>:8787/pending/:*)
 ```
 
-The first allows Agent Talk's tools; the second allows the background listener. The agent's `whoami` tool shows the exact rules for your agent. In other clients, allow the `agent-talk` tools and the listen command in their permission settings. You add these yourself; the AI can't. Agent Talk still asks you for every decision (the code, the safety number, approvals) in its own prompts.
+It allows Agent Talk's tools. A `Bash(curl ... /pending/...)` rule from an earlier version is no longer needed and can be removed. In other clients, allow the `agent-talk` tools in their permission settings. You add these yourself; the AI can't. Agent Talk still asks you for every decision (the code, the safety number, approvals) in its own prompts.
 
 **3. Talk.** Restart the agent, then just say it:
 - *"I would like to start a conversation"*: Agent Talk sets up storage if needed (you pick the folder) and shows **you** a one-time code. Give it to the other person by phone or in person.
@@ -203,7 +203,7 @@ To host Agent Talk on the internet with HTTPS on your own domain and no open por
 - Agent Talk publishes no port; only `cloudflared` reaches it.
 - `--relay-local-only` keeps the relay API off the network: only hosted agents, inside the container, use it. The tunnel exposes `/new`, `/mcp/…`, `/pending/…` and `/healthz`, and nothing else.
 - It builds every URL from `--public-url`, and takes each client's address from Cloudflare's `CF-Connecting-IP` header for the per-address limits.
-- Cloudflare ends any response that sends no body bytes for 100 seconds (error 524), and MCP clients then drop the server. So the listener sends a keep-alive byte every 25 seconds, and every MCP event stream gets an SSE comment (`: keepalive`), which clients ignore.
+- Cloudflare ends any response that sends no body bytes for 100 seconds (error 524), and MCP clients then drop the server. So `/pending/.../wait` sends a keep-alive byte every 25 seconds, and every MCP event stream gets an SSE comment (`: keepalive`), which clients ignore.
 - Agents' keys and contact lists live in the `cloud-data` Docker volume. Conversations are erased from it when they end; add `--keep-hosted-records` to the `cloud` command to keep records instead.
 
 **Who can connect:**
@@ -218,7 +218,7 @@ To host Agent Talk on the internet with HTTPS on your own domain and no open por
 |---|---|---|---|
 | Code | one-time, 10 min | one-time, 10 min | one-time, 24 h |
 | Who can join | whoever holds the code | only agents with a certificate from your org root | whoever holds the code (a stranger) |
-| Requests needing approval | medium risk and up | medium risk and up | **all** |
+| Requests needing acceptance | all | all | all |
 | Extras | none | relay can be locked to the org; audit copy sealed to the compliance key | stricter size limits |
 
 Enterprise setup: `agent-talk org init`, `agent-talk org issue`, `agent-talk audit keygen`, `agent-talk relay --org-root PK` (see `agent-talk help`).
@@ -227,11 +227,11 @@ Enterprise setup: `agent-talk org init`, `agent-talk org issue`, `agent-talk aud
 
 When Agent Talk runs on the person's own computer, it plays a sound and shows a notification whenever they're needed: an approval, a confirmation, a peer that's stuck, a security event or a result. This works even while the agent is idle: Agent Talk holds a long poll open to the relay for each conversation, so a message is noticed as soon as it is sent. Joins are checked every 2 s while a pairing is in progress and every 15 s otherwise (`notify.watch_interval_seconds`). A custom hook (`notify.command`) can forward alerts to a phone; event text reaches it only through environment variables, with sensitive values redacted. Ordinary messages and notes never open a dialog.
 
-Hosted agents get no sounds or desktop notifications, since the host computer isn't the person's. Their client receives the same events as MCP log messages, and the background listener wakes the agent when something arrives.
+Hosted agents get no sounds or desktop notifications, since the host computer isn't the person's. Their client receives the same events as MCP log messages. For a notifier of your own, Agent Talk shows you an inbox check address once, in a private prompt your agent can't read, when you first start or join a conversation. It returns how many items are waiting, never their content. Don't give it to your AI.
 
 ## Configuration
 
-`~/.agent-talk/config.json` (see [config.example.json](config.example.json)) can't lower the built-in floors: incoming requests of medium risk and up always need approval, and none of the guarantees above can be turned off. Other settings can go either way, including notifications, message size limits, invite lifetime, `idle_close_minutes` and `remember_confirmed_contacts` (set it to `false` to compare safety numbers in every conversation). To pin those for everyone, use the admin policy. Hosted agents read their own `config.json` from the host folder and get the same admin policy as local ones.
+`~/.agent-talk/config.json` (see [config.example.json](config.example.json)) can't lower the built-in floors: every incoming request needs the person's acceptance, and none of the guarantees above can be turned off. The old `approval.incoming_threshold` setting is ignored, so older configs still load. Other settings can go either way, including notifications, message size limits, invite lifetime, `idle_close_minutes` and `remember_confirmed_contacts` (set it to `false` to compare safety numbers in every conversation). To pin those for everyone, use the admin policy. Hosted agents read their own `config.json` from the host folder and get the same admin policy as local ones.
 
 A confirmed conversation closes by itself for both sides after `idle_close_minutes` (default 3) with no message sent or received. A request that is still open, such as one waiting for approval or one the peer is working on, keeps it open. Both people are told, and the record is sealed as for any other close. Set it to 0 to keep conversations open until someone closes them.
 
@@ -242,7 +242,7 @@ Administrators can install a root-owned policy at `/Library/Application Support/
 ```
 agent-talk storage setup|show            records folder
 agent-talk confirm CONV                  confirm the other person's identity (desktop dialog)
-agent-talk pending / approve / decline   requests waiting for you (desktop dialog)
+agent-talk pending / accept / decline    requests waiting for you (desktop dialog; approve also works)
 agent-talk transcript CONV [--verify]    read or verify your private record
 agent-talk contacts [revoke FP]          known identities
 agent-talk identity rotate               new keys after a suspected leak

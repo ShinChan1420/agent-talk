@@ -37,11 +37,11 @@ var hostedID = regexp.MustCompile(`^[0-9a-f]{32}([0-9a-f]{16})?$`)
 // create, so nobody can fill the host's disk or goroutines with agents.
 var NewAgentsPerHour = 20
 
-// ListenerWait is how long /pending/<token>/wait holds the listener's request
-// when nothing arrives. The listen command's --max-time is 10 s longer.
-var ListenerWait = 10 * time.Minute
+// PendingWait is how long /pending/<token>/wait holds a notifier's request
+// when nothing arrives.
+var PendingWait = 10 * time.Minute
 
-// safeHost guards the Host header: it ends up inside a shell command the agent runs.
+// safeHost guards the Host header: it ends up in URLs handed to the person.
 var safeHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
 
 type hosted struct {
@@ -53,8 +53,9 @@ type hosted struct {
 // Host serves Agent Talk over MCP Streamable HTTP, so agents connect by URL
 // with nothing installed. GET /new hands out a fresh URL /mcp/<id>; each id
 // is one agent whose keys and records live in root/<id> on THIS machine.
-// GET /pending/<token>?wait=55 lets that agent's background listener wait
-// until anything is waiting; the token is a keyed hash of the id, so tool
+// GET /pending/<token>?wait=55 lets a notifier run by that agent's human wait
+// until anything is waiting (agents never use it: they read only when their
+// user asks); the token is a keyed hash of the id, so tool
 // output never shows the id that authorises /mcp/.
 func Host(ctx context.Context, root, relayURL string) http.Handler {
 	return HostWith(ctx, root, relayURL, HostOptions{})
@@ -63,7 +64,7 @@ func Host(ctx context.Context, root, relayURL string) http.Handler {
 // HostOptions adjust Host for running behind a proxy such as Cloudflare Tunnel.
 type HostOptions struct {
 	// PublicURL is the address agents use, e.g. https://agent-talk.example.com.
-	// Connection and listener URLs use it instead of the request's Host.
+	// Connection and inbox-check URLs use it instead of the request's Host.
 	PublicURL string
 	// TrustCloudflare takes each client's address from CF-Connecting-IP for
 	// the per-address limits. Only safe when the port is reachable through
@@ -82,14 +83,14 @@ var publicURL = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
 // ValidPublicURL reports whether s is a usable --public-url (scheme and host only).
 func ValidPublicURL(s string) bool { return publicURL.MatchString(s) }
 
-// ListenerHeartbeat: while a listener waits, a space is sent this often, so
+// PendingHeartbeat: while /pending/.../wait holds a request, a space is sent this often, so
 // proxies that drop silent responses (Cloudflare after 100 s) keep it open.
-var ListenerHeartbeat = 25 * time.Second
+var PendingHeartbeat = 25 * time.Second
 
 func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.Handler {
 	// The address agents reach this host at. Behind a proxy it is fixed;
 	// otherwise it is taken from the Host header, which must be plain (it
-	// ends up inside a shell command the agent runs).
+	// ends up in URLs handed to the person).
 	base := func(r *http.Request) (string, bool) {
 		if opt.PublicURL != "" {
 			return opt.PublicURL, true
@@ -100,13 +101,14 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 		return "http://" + r.Host, true
 	}
 	clientIP := func(r *http.Request) string { return clientAddr(r, opt.TrustCloudflare) }
-	heartbeat, listenerWait := ListenerHeartbeat, ListenerWait // fixed for this host
+	heartbeat, pendingWait := PendingHeartbeat, PendingWait // fixed for this host
 	// Approvals must reach the connecting person through their own client, never this screen.
 	Desktop = nil
 	key := hostKey(root)
 	token := func(id string) string {
 		m := hmac.New(sha256.New, key)
-		m.Write([]byte(id))
+		// v2: URLs that 1.0.0 handed to agents as listeners stop working.
+		m.Write([]byte("agent-talk/pending/v2|" + id))
 		return hex.EncodeToString(m.Sum(nil))[:32]
 	}
 	tag := func(rnd string) string {
@@ -176,7 +178,7 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 	}, &mcp.StreamableHTTPOptions{SessionTimeout: SessionIdle})))
 	mux.HandleFunc("/pending/", func(w http.ResponseWriter, r *http.Request) {
 		// /pending/<token>       counts what is waiting (?wait=N, max 55, long-polls)
-		// /pending/<token>/wait  the listener: holds until something is waiting, up to 10 min
+		// /pending/<token>/wait  holds until something is waiting, up to 10 min (human notifiers)
 		tok, mode, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/pending/"), "/")
 		if mode != "" && mode != "wait" {
 			http.Error(w, "unknown agent", http.StatusNotFound)
@@ -196,12 +198,12 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		// Holding the request until something is queued lets the agent's
-		// listener wake at once instead of polling every few seconds.
+		// Holding the request until something is queued lets a notifier react
+		// at once instead of polling every few seconds.
 		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
 		d := time.Duration(max(0, min(wait, 55))) * time.Second
 		if mode == "wait" {
-			d = listenerWait
+			d = pendingWait
 		}
 		var n int
 		if mode == "wait" {
@@ -230,9 +232,6 @@ func HostWith(ctx context.Context, root, relayURL string, opt HostOptions) http.
 			}
 		} else {
 			n = h.a.WaitPending(r.Context(), d)
-		}
-		if !h.notice.Load() {
-			n++ // wake the listener so the agent reads the update notice
 		}
 		fmt.Fprintf(w, `{"pending":%d}`, n)
 	})
@@ -298,7 +297,7 @@ func clientAddr(r *http.Request, trustCF bool) string {
 	return r.RemoteAddr
 }
 
-// hostKey is the host's secret for listener tokens, created once in root.
+// hostKey is the host's secret for /pending tokens, created once in root.
 func hostKey(root string) []byte {
 	p := filepath.Join(root, "host.key")
 	if b, err := os.ReadFile(p); err == nil && len(b) == 32 {
@@ -308,7 +307,7 @@ func hostKey(root string) []byte {
 	rand.Read(b)
 	_ = os.MkdirAll(root, 0o700)
 	if err := os.WriteFile(p, b, 0o600); err != nil {
-		log.Printf("host key not saved, listener URLs change on restart: %v", err)
+		log.Printf("host key not saved, inbox-check URLs change on restart: %v", err)
 	}
 	return b
 }
@@ -392,7 +391,7 @@ func live(s *mcp.Server, ss *mcp.ServerSession) bool {
 	return false
 }
 
-// sseKeepAlive writes an SSE comment (": keepalive") every ListenerHeartbeat
+// sseKeepAlive writes an SSE comment (": keepalive") every PendingHeartbeat
 // on MCP event streams. MCP clients keep a stream open for messages from the
 // server, which can be silent for a long time; proxies such as Cloudflare
 // end a response with no body bytes for 100 s (error 524), and clients then

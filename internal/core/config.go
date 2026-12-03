@@ -54,9 +54,6 @@ type Config struct {
 }
 
 type ApprovalConfig struct {
-	// Incoming requests at or above this risk need explicit human approval
-	// before the agent may act: "low" (= every request), "medium", "high".
-	IncomingThreshold string `json:"incoming_threshold"`
 	// Outgoing messages at or above this risk need human approval before
 	// they are sent (catches leaking secrets or asking the peer to do
 	// something dangerous).
@@ -96,7 +93,6 @@ func DefaultConfig() *Config {
 		IdleCloseMinutes:  3,
 		RememberConfirmed: true,
 		Approval: ApprovalConfig{
-			IncomingThreshold: RiskMedium,
 			OutgoingThreshold: RiskHigh,
 		},
 		Public:   PublicConfig{MaxJoinsPerInvite: 20, InviteTTLMinutes: 24 * 60, MaxMessageBytes: 16 * 1024},
@@ -181,10 +177,6 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("allowed_modes: unknown mode %q", m)
 		}
 	}
-	// Built-in floors: config may only make supervision STRICTER.
-	if c.Approval.IncomingThreshold != RiskLow && c.Approval.IncomingThreshold != RiskMedium {
-		return fmt.Errorf("approval.incoming_threshold must be low or medium (medium is the built-in floor)")
-	}
 	if riskRank(c.Approval.OutgoingThreshold) < 0 {
 		return fmt.Errorf("approval.outgoing_threshold must be low, medium or high")
 	}
@@ -231,23 +223,6 @@ func (c *Config) MaxBytes(mode string) int {
 		return c.Public.MaxMessageBytes
 	}
 	return c.MaxMessageBytes
-}
-
-// IncomingThreshold applies mode-specific hardening on top of config:
-// public conversations always require approval for every request.
-func (c *Config) IncomingThreshold(mode string) string {
-	if mode == ModePublic {
-		return RiskLow
-	}
-	return c.Approval.IncomingThreshold
-}
-
-// thresholds for a specific conversation, hardened for unverified peers.
-func (c *Config) incomingFor(cv *Conversation) string {
-	if !cv.PeerVerified || cv.PeerWarning != "" {
-		return RiskLow
-	}
-	return c.IncomingThreshold(cv.Mode)
 }
 
 func (c *Config) outgoingFor(cv *Conversation) string {

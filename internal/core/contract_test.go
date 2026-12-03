@@ -55,9 +55,11 @@ func TestContractAndNotifications(t *testing.T) {
 	if in.Spec == nil || len(in.Spec.AcceptanceCriteria) != 2 || !strings.Contains(in.Guidance, "criteria_check") {
 		t.Fatalf("spec not delivered: %+v", in)
 	}
-	if !has(bn.take(), core.EvRequest, false) {
+	if !has(bn.take(), core.EvApprovalNeeded, true) { // every request now waits for acceptance
 		t.Fatal("bob should hear about the request")
 	}
+
+	accept(t, bob, room, req.MessageID)
 
 	// Bob can't claim done without reporting on every criterion.
 	_, err := bob.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindResult, Body: "done", InReplyTo: req.MessageID})
@@ -96,6 +98,7 @@ func TestContractAndNotifications(t *testing.T) {
 	if rin.Spec == nil || len(rin.Spec.AcceptanceCriteria) != 2 {
 		t.Fatal("revision lacks criteria")
 	}
+	accept(t, bob, room, rev.MessageID)
 
 	// Bob is blocked and needs Alice's input: urgent noise on Alice's side.
 	must(bob.Send(ctx, nil, core.SendInput{ConversationID: room, Kind: core.KindResult, Body: "Blocked.", InReplyTo: rev.MessageID,
