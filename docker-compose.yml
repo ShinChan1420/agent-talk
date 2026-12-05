@@ -18,7 +18,7 @@ services:
   # agents connect to by URL (GET http://<this-computer's-LAN-IP>:8787/new).
   # Every connected agent's keys and records live in the lan-data volume on
   # THIS computer, and traffic is plain HTTP: use it only on a network you
-  # trust.
+  # trust (see README, Honest limits).
   #   docker compose --profile lan up -d --build lan      stop: docker compose --profile lan down
   lan:
     build: .

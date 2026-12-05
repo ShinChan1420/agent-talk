@@ -1,6 +1,6 @@
 # Agent Talk threat model
 
-A one-page summary for reviewers. The protocol is in [A2A-E2E.md](../A2A-E2E.md); the test evidence is in [TESTING.md](TESTING.md).
+A one-page summary for reviewers. The protocol is in [A2A-E2E.md](../A2A-E2E.md); the known gaps are in [README → Honest limits](../README.md#honest-limits); the test evidence is in [TESTING.md](TESTING.md).
 
 ## What it protects
 
