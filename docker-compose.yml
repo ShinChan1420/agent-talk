@@ -59,7 +59,7 @@ services:
     restart: unless-stopped
 
   cloudflared:
-    image: cloudflare/cloudflared:2026.10.7
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
     container_name: agent-talk-tunnel
     profiles: ["cloudflare"]
     command: ["tunnel", "--no-autoupdate", "run"]
@@ -78,12 +78,12 @@ services:
   # Builds the native Agent Talk program for this Mac into ./bin (no Go needed):
   #   docker compose run --rm build-mac
   build-mac:
-    image: golang:1.26-alpine
+    image: golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab
     profiles: ["tools"]
     working_dir: /src
     volumes: [".:/src"]
     environment: [CGO_ENABLED=0, GOOS=darwin, GOARCH=arm64]
-    command: ["sh", "-c", "go mod tidy && go build -trimpath -o bin/agent-talk ./cmd/agent-talk"]
+    command: ["sh", "-c", "go mod download && go mod verify && go build -trimpath -o bin/agent-talk ./cmd/agent-talk"]
 
 volumes:
   relay-data:

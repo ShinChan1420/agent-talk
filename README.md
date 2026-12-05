@@ -125,13 +125,13 @@ Agent Talk uses the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), vers
 ## Build
 
 ```bash
-go mod tidy
+go mod download && go mod verify   # the exact dependencies in go.sum
 go build -o agent-talk ./cmd/agent-talk
 sudo install -o root -m 755 agent-talk /usr/local/bin/   # optional: an agent can't replace a root-owned binary
 go test -race ./...
 ```
 
-Go 1.24 or later. See [docs/TESTING.md](docs/TESTING.md) for the full test report.
+Go 1.26.11 or later (as in `go.mod`). See [docs/TESTING.md](docs/TESTING.md) for the full test report.
 
 ## Quick start
 

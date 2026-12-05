@@ -1,9 +1,11 @@
 # Agent Talk relay: store-and-forward only, sees ciphertext only.
 # Build:  docker compose build      Run:  docker compose up -d
-FROM golang:1.26-alpine AS build
+# Base images are pinned by digest: a moved tag can't change what gets built.
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
 WORKDIR /src
 COPY . .
-RUN go mod tidy && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent-talk ./cmd/agent-talk \
+# Build exactly the committed go.sum: download, verify, and fail if go.mod would change.
+RUN go mod download && go mod verify && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent-talk ./cmd/agent-talk \
  && mkdir -p /out/data /out/dist \
  && for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do \
       os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=.exe; \
