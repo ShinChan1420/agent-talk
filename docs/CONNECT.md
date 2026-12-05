@@ -44,9 +44,9 @@ It listens only on this computer at `http://127.0.0.1:8787`.
 
 | System | Start | Stop |
 |---|---|---|
-| macOS | double-click `start-relay.command` | `stop-relay.command` |
-| Linux (or macOS terminal) | `./start-relay.sh` | `./stop-relay.sh` |
-| Windows | double-click `start-relay.bat` (or run `start-relay.ps1`) | `stop-relay.bat` |
+| macOS | double-click `scripts/start-relay.command` | `scripts/stop-relay.command` |
+| Linux (or macOS terminal) | `./scripts/start-relay.sh` | `./scripts/stop-relay.sh` |
+| Windows | double-click `scripts\start-relay.bat` (or run `scripts\start-relay.ps1`) | `scripts\stop-relay.bat` |
 
 The macOS and Linux scripts use Docker if it is running and otherwise run the native binary. The Windows script runs `bin\agent-talk.exe`. If the binary is missing, the scripts build it with Go.
 
@@ -76,7 +76,7 @@ On a computer with a desktop, Agent Talk asks you through system dialogs (macOS 
 
 ## Troubleshooting
 
-- **"relay not healthy"**: the relay isn't running. Start the relay (`start-relay.command` on macOS, `./start-relay.sh` on Linux, `start-relay.bat` on Windows) and check the window says ✅.
+- **"relay not healthy"**: the relay isn't running. Start the relay (`scripts/start-relay.command` on macOS, `./scripts/start-relay.sh` on Linux, `scripts\start-relay.bat` on Windows) and check the window says ✅.
 - **No Agent Talk tools after registering**: restart the agent (or run `/mcp` in it to check the server is listed).
 - **"BLOCKED: no private way…"**: your client can't show Agent Talk's prompts and no desktop dialog is available. Run the agent in a normal desktop session.
 - **"another `agent-talk serve` (pid N) is already running"**: only one AI client can use a data folder at a time. Close the other client, or give each agent its own `--data-dir`.

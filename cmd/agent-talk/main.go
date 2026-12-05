@@ -3,14 +3,11 @@ package main
 
 import (
 	"context"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,7 +17,6 @@ import (
 
 	"github.com/ShinChan1420/agent-talk/internal/core"
 	"github.com/ShinChan1420/agent-talk/internal/mcpserver"
-	"github.com/ShinChan1420/agent-talk/internal/relay"
 )
 
 const usage = `agent-talk: end-to-end encrypted conversations between AI agents (MCP)
@@ -328,73 +324,6 @@ func cmdInit(args []string) error {
 	return nil
 }
 
-func cmdRelay(args []string) error {
-	fs := flag.NewFlagSet("relay", flag.ExitOnError)
-	listen := fs.String("listen", "127.0.0.1:8787", "listen address")
-	state := fs.String("state", "", "persist ciphertext state to this file")
-	tlsCert := fs.String("tls-cert", "", "TLS certificate (recommended when exposed)")
-	tlsKey := fs.String("tls-key", "", "TLS key")
-	var roots, revoked multi
-	fs.Var(&roots, "org-root", "only allow agents certified by this org root public key (repeatable)")
-	fs.Var(&revoked, "revoked-key", "refuse this agent key or fingerprint (repeatable)")
-	hostDir := fs.String("host-mcp", "", "also host the MCP server over HTTP (/new, /mcp/<id>), keeping agents' keys in this folder")
-	publicURL := fs.String("public-url", "", "address agents use when behind a proxy, e.g. https://agent-talk.example.com")
-	behindCF := fs.Bool("behind-cloudflare", false, "take client addresses from Cloudflare's CF-Connecting-IP (only when the port is reachable through Cloudflare alone)")
-	keepRecords := fs.Bool("keep-hosted-records", false, "keep hosted agents' conversation records on this server (default: erase everything about a conversation when it ends)")
-	relayHost := fs.String("relay-host", "", "with --relay-local-only: also serve the relay API to this public hostname (e.g. relay.example.com), for agents running on people's own computers")
-	downloads := fs.String("downloads", "", "serve the files in this folder at /download/<name> (no listing), e.g. release builds")
-	relayLocal := fs.Bool("relay-local-only", false, "serve the relay API only to this machine (hosted agents); the network sees /new, /mcp/, /pending/ and /healthz only")
-	_ = fs.Parse(args)
-	*publicURL = strings.TrimRight(*publicURL, "/")
-	if *behindCF && *hostDir != "" && *publicURL == "" {
-		return errors.New("--behind-cloudflare needs --public-url (the https address agents use), or connection URLs would say http:// and the wrong host. With Docker, set AGENT_TALK_PUBLIC_URL in .env")
-	}
-	if *publicURL != "" && !mcpserver.ValidPublicURL(*publicURL) {
-		return fmt.Errorf("--public-url %q must be a scheme and host only, like https://agent-talk.example.com", *publicURL)
-	}
-	srv, err := relay.New(relay.Options{StateFile: *state, OrgRoots: roots, RevokedKeys: revoked, TrustCloudflareIP: *behindCF})
-	if err != nil {
-		return err
-	}
-	hs := &http.Server{Addr: *listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 70 * time.Second}
-	if *hostDir != "" {
-		if *tlsCert != "" {
-			return errors.New("--host-mcp does not support --tls-cert yet")
-		}
-		_, port, _ := net.SplitHostPort(*listen)
-		h := mcpserver.HostWith(context.Background(), *hostDir, "http://127.0.0.1:"+port,
-			mcpserver.HostOptions{PublicURL: *publicURL, TrustCloudflare: *behindCF, JoinKey: os.Getenv("AGENT_TALK_JOIN_KEY"), KeepRecords: *keepRecords})
-		if os.Getenv("AGENT_TALK_JOIN_KEY") == "" && *publicURL != "" {
-			log.Printf("WARNING: no join key (AGENT_TALK_JOIN_KEY): anyone who finds %s can create agents", *publicURL)
-		}
-		mux := http.NewServeMux()
-		mux.Handle("/mcp/", h)
-		mux.Handle("/new", h)
-		mux.Handle("/pending/", h)
-		var rh http.Handler = srv
-		if *relayLocal {
-			rh = relay.LocalOnly(srv, *relayHost)
-		}
-		if *downloads != "" {
-			mux.Handle("/download/", downloadHandler(*downloads))
-		}
-		mux.Handle("/", rh)
-		// Tool calls stay open while a person decides on an approval, so no write deadline.
-		hs.Handler, hs.WriteTimeout = mux, 0
-		log.Printf("hosting MCP over HTTP: GET /new for a connection URL; agent keys in %s; public URL %q; behind Cloudflare: %v", *hostDir, *publicURL, *behindCF)
-	}
-	log.Printf("agent-talk relay listening on %s (org-locked: %v, tls: %v)", *listen, len(roots) > 0, *tlsCert != "")
-	if *tlsCert != "" {
-		return hs.ListenAndServeTLS(*tlsCert, *tlsKey)
-	}
-	return hs.ListenAndServe()
-}
-
-type multi []string
-
-func (m *multi) String() string     { return strings.Join(*m, ",") }
-func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
-
 func cmdPending(a *core.Agent, _ []string) error {
 	convs, _ := a.List()
 	n := 0
@@ -472,143 +401,4 @@ func cmdTranscript(a *core.Agent, rest []string) error {
 		}
 	}
 	return nil
-}
-
-func writeSecretJSON(path string, v any) error {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return os.WriteFile(path, b, 0o600)
-}
-
-func cmdOrg(args []string) error {
-	if len(args) < 1 {
-		return errors.New("usage: agent-talk org init|issue ...")
-	}
-	fs := flag.NewFlagSet("org", flag.ExitOnError)
-	orgID := fs.String("org-id", "", "organisation id")
-	out := fs.String("out", "", "output file")
-	key := fs.String("org-key", "", "org root key file")
-	name := fs.String("name", "", "agent name")
-	signPK := fs.String("sign-pk", "", "agent sign_pk (from `agent-talk id`)")
-	days := fs.Int("days", 365, "validity")
-	_ = fs.Parse(args[1:])
-	switch args[0] {
-	case "init":
-		if *orgID == "" || *out == "" {
-			return errors.New("--org-id and --out are required")
-		}
-		r, err := core.NewOrgRoot(*orgID)
-		if err != nil {
-			return err
-		}
-		if err := writeSecretJSON(*out, r); err != nil {
-			return err
-		}
-		fmt.Printf("Org root written to %s (KEEP IT SECRET).\nPublic key (put in trusted_org_roots / relay --org-root):\n%s\n", *out, r.PK)
-	case "issue":
-		var r core.OrgRoot
-		b, err := os.ReadFile(*key)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(b, &r); err != nil {
-			return err
-		}
-		pk, err := core.UnB64(*signPK)
-		if err != nil || len(pk) != 32 || *name == "" || *out == "" {
-			return errors.New("--sign-pk (32-byte base64), --name and --out are required")
-		}
-		c, err := r.Issue(*name, pk, time.Duration(*days)*24*time.Hour)
-		if err != nil {
-			return err
-		}
-		if err := writeSecretJSON(*out, c); err != nil {
-			return err
-		}
-		fmt.Printf("Certificate for %s (%s) written to %s, valid until %s\n", *name, core.FormatFingerprint(core.Fingerprint(pk)), *out, c.ExpiresAt)
-	default:
-		return errors.New("usage: agent-talk org init|issue ...")
-	}
-	return nil
-}
-
-func cmdAudit(args []string) error {
-	if len(args) < 1 {
-		return errors.New("usage: agent-talk audit keygen|decrypt ...")
-	}
-	fs := flag.NewFlagSet("audit", flag.ExitOnError)
-	out := fs.String("out", "", "output key file")
-	keyFile := fs.String("key", "", "audit key file")
-	logFile := fs.String("log", "", "audit log (.jsonl)")
-	_ = fs.Parse(args[1:])
-	switch args[0] {
-	case "keygen":
-		if *out == "" {
-			return errors.New("--out is required")
-		}
-		sk, err := ecdh.X25519().GenerateKey(rand.Reader)
-		if err != nil {
-			return err
-		}
-		if err := writeSecretJSON(*out, map[string]string{"sk": core.B64(sk.Bytes()), "pk": core.B64(sk.PublicKey().Bytes())}); err != nil {
-			return err
-		}
-		fmt.Printf("Audit key written to %s (KEEP IT SECRET).\nPublic key (enterprise.audit_public_key):\n%s\n", *out, core.B64(sk.PublicKey().Bytes()))
-	case "decrypt":
-		var k map[string]string
-		b, err := os.ReadFile(*keyFile)
-		if err != nil {
-			return err
-		}
-		_ = json.Unmarshal(b, &k)
-		skb, _ := core.UnB64(k["sk"])
-		sk, err := ecdh.X25519().NewPrivateKey(skb)
-		if err != nil {
-			return err
-		}
-		lb, err := os.ReadFile(*logFile)
-		if err != nil {
-			return err
-		}
-		for _, line := range strings.Split(strings.TrimSpace(string(lb)), "\n") {
-			var e struct {
-				Sealed string `json:"sealed"`
-			}
-			if json.Unmarshal([]byte(line), &e) != nil {
-				continue
-			}
-			p, err := core.OpenSealed(sk, e.Sealed)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "cannot decrypt a record:", err)
-				continue
-			}
-			fmt.Println(string(p))
-		}
-	default:
-		return errors.New("usage: agent-talk audit keygen|decrypt ...")
-	}
-	return nil
-}
-
-// downloadHandler serves the regular files directly inside dir at
-// /download/<name>: no folder listing, no subfolders, no hidden files.
-func downloadHandler(dir string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, "/download/")
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if name == "" || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
-			http.NotFound(w, r)
-			return
-		}
-		p := filepath.Join(dir, name)
-		if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Disposition", "attachment; filename="+name)
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFile(w, r, p)
-	})
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Double-click in Finder: starts the Agent Talk relay (Docker if available,
 # otherwise natively). The relay only listens on this Mac: 127.0.0.1:8787.
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/.." || exit 1  # repo root
 say() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 healthy() { curl -fsS --max-time 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1; }
 xattr -d com.apple.quarantine bin/agent-talk 2>/dev/null; chmod +x bin/agent-talk 2>/dev/null

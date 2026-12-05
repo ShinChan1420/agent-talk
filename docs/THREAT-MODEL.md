@@ -1,6 +1,6 @@
 # Agent Talk threat model
 
-A one-page summary for reviewers. The protocol is in [A2A-E2E.md](A2A-E2E.md); the test evidence is in [TESTING.md](TESTING.md).
+A one-page summary for reviewers. The protocol is in [A2A-E2E.md](../A2A-E2E.md); the test evidence is in [TESTING.md](TESTING.md).
 
 ## What it protects
 
@@ -35,4 +35,4 @@ A one-page summary for reviewers. The protocol is in [A2A-E2E.md](A2A-E2E.md); t
 
 ## Where to look first
 
-`internal/core/agent.go` (pairing, sealing, receiving), `a2a.go` and `a2a_jwt.go` (A2A parsing, tokens), `confirm.go` (identity), `sensitive.go` (detection), `records.go` and `integrity.go` (records), `internal/relay/relay.go` (relay checks), `internal/mcpserver/host.go` (hosted mode).
+`internal/core/hello.go`, `invite.go` and `join.go` (pairing), `send.go` (sealing), `receive.go` (receiving), `a2a.go` and `a2a_jwt.go` (A2A parsing, tokens), `confirm.go` (identity), `sensitive.go` (detection), `records.go` and `integrity.go` (records), `internal/relay/relay.go` (relay checks), `internal/mcpserver/host.go` (hosted mode).

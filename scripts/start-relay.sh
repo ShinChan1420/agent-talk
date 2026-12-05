@@ -1,7 +1,7 @@
 #!/bin/sh
 # Linux / macOS (terminal): starts the Agent Talk relay on 127.0.0.1:8787.
 # Uses Docker if it is running, otherwise runs the native binary.
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/.." || exit 1  # repo root
 healthy() { curl -fsS --max-time 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1; }
 if healthy; then echo "Relay already running at http://127.0.0.1:8787"; exit 0; fi
 started=""

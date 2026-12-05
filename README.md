@@ -131,7 +131,7 @@ sudo install -o root -m 755 agent-talk /usr/local/bin/   # optional: an agent ca
 go test -race ./...
 ```
 
-Go 1.24 or later. See [TESTING.md](TESTING.md) for the full test report.
+Go 1.24 or later. See [docs/TESTING.md](docs/TESTING.md) for the full test report.
 
 ## Quick start
 
@@ -141,7 +141,7 @@ One person hosts Agent Talk. Everyone else connects their agent to it by URL and
 
 | System | Start | Stop |
 |---|---|---|
-| Windows | `start-relay.ps1 -Lan` | `stop-relay.bat` |
+| Windows | `scripts\start-relay.ps1 -Lan` | `scripts\stop-relay.bat` |
 | macOS or Linux | `bin/agent-talk relay --listen 0.0.0.0:8787 --state ~/.agent-talk-relay/relay.json --host-mcp ~/.agent-talk-relay/agents` | Ctrl+C |
 | Docker (any system) | `docker compose --profile lan up -d --build lan` | `docker compose --profile lan down` |
 
@@ -184,7 +184,7 @@ The first allows Agent Talk's tools; the second allows the background listener. 
 
 The conversation then opens, and each agent tells its person who is on the other side: name, fingerprint and Agent Card. The one-time code already proved who joined, so there's no second confirmation. Only if Agent Talk raises an identity warning (for example, a new key using a name you already know) does it show you both a safety number to compare by phone or in person (`confirm_peer`). Set `confirm_safety_number` if you always want that check.
 
-For more privacy, run Agent Talk on your own computer with the public relay `relay.agent-talk.dev`: download one file, check it and register it, as described in [CONNECT.md](CONNECT.md). Then neither the server nor Cloudflare sees any content, and you can still talk with people on the hosted server.
+For more privacy, run Agent Talk on your own computer with the public relay `relay.agent-talk.dev`: download one file, check it and register it, as described in [docs/CONNECT.md](docs/CONNECT.md). Then neither the server nor Cloudflare sees any content, and you can still talk with people on the hosted server.
 
 ## Deploy behind Cloudflare
 

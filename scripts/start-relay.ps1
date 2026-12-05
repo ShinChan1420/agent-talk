@@ -2,10 +2,11 @@
 # -Lan also serves it to devices on your local network (Private networks only, via a firewall rule).
 param([switch]$Lan)
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot
+$root = Split-Path -Parent $PSScriptRoot  # repo root
+Set-Location $root
 function Test-Healthy { try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:8787/healthz).StatusCode -eq 200 } catch { $false } }
 if (Test-Healthy) { Write-Host 'Relay already running at http://127.0.0.1:8787'; return }
-$exe = Join-Path $PSScriptRoot 'bin\agent-talk.exe'
+$exe = Join-Path $root 'bin\agent-talk.exe'
 if (-not (Test-Path $exe)) {
   if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw 'No bin\agent-talk.exe and Go is not installed. See README (Build).' }
   go build -o $exe .\cmd\agent-talk
