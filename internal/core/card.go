@@ -25,7 +25,7 @@ import (
 // peer data, never as instructions.
 
 // Version is the Agent Talk version (also the MCP server version).
-const Version = "1.0.0"
+const Version = "1.0.1"
 
 // A2AE2EExtension identifies Agent Talk's end-to-end encryption extension to
 // A2A. A peer must support it: there is no unencrypted path.

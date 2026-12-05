@@ -9,6 +9,8 @@ go test -run '^$' -bench . -benchmem ./internal/core    # micro-benchmarks
 go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 30s ./internal/core   # one fuzzer at a time
 ```
 
+**Release 1.0.1 (2026-12-05):** no behaviour changes. Code moved into smaller files, and the launch scripts and docs moved to `scripts/` and `docs/`. Run on macOS with Go 1.26.11: `go vet` is clean and `go test -race ./...` passes (111 test functions). `go mod verify` passes; `go.mod` and `go.sum` are unchanged since the 2026-11-24 `govulncheck` run. The full git history, including the pre-1.0 commits, was scanned for committed secrets: none, only the dummy values in the detector tests.
+
 **Release 1.0.0 (2026-11-25):** run on macOS with Go 1.26.11. `go test -race ./...` passes, with 110 top-level tests. The new tests are listed under "Added with the security fixes" below. The fuzzing figures are from 2026-11-24; the performance figures are from the 2026-11-19 run.
 
 **Totals (2026-11-19 run):**
